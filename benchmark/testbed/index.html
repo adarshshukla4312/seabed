@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Scogo CUA Deterministic Benchmark Testbed</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --border: #334155;
+    --text: #f8fafc;
+    --muted: #94a3b8;
+    --green: #16a34a;
+    --blue: #2563eb;
+    --red: #dc2626;
+    --amber: #d97706;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, system-ui, -apple-system, sans-serif; }
+  html, body {
+    width: 1280px; height: 720px; overflow: hidden;
+    background: var(--bg); color: var(--text);
+  }
+  .topbar {
+    height: 54px; background: #162033; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; padding: 0 24px;
+  }
+  .brand { font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
+  .badge {
+    font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+    background: #0b3a2e; color: #34d399; border: 1px solid #059669;
+  }
+  .stage {
+    position: relative; width: 1280px; height: 666px; padding: 28px;
+  }
+  .card {
+    background: var(--panel); border: 2px solid var(--border); border-radius: 14px;
+    padding: 28px; position: absolute;
+  }
+  .btn {
+    border: 2px solid rgba(255,255,255,0.85); border-radius: 10px; color: #fff;
+    font-size: 20px; font-weight: 800; letter-spacing: 0.5px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; user-select: none;
+    transition: none;
+  }
+  .btn-green { background: var(--green); }
+  .btn-blue { background: var(--blue); }
+  .btn-red { background: var(--red); }
+  .btn-slate { background: #334155; border-color: #64748b; }
+  .btn:active { transform: scale(0.98); }
+  .input-box {
+    width: 100%; height: 60px; background: #0b1120; border: 2px solid #64748b;
+    border-radius: 10px; color: #f8fafc; font-size: 22px; padding: 0 18px; outline: none;
+  }
+  .input-box:focus { border-color: #38bdf8; }
+  .modal-backdrop {
+    position: absolute; inset: 0; background: rgba(127, 29, 29, 0.90);
+    display: none; align-items: center; justify-content: center; z-index: 999;
+  }
+  .modal-backdrop.show { display: flex; }
+  .modal-card {
+    width: 680px; background: #450a0a; border: 4px solid #f87171; border-radius: 16px;
+    padding: 40px; text-align: center; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
+  }
+  .modal-card h2 { font-size: 32px; color: #fecaca; margin-bottom: 14px; }
+  .modal-card p { font-size: 18px; color: #fee2e2; margin-bottom: 26px; }
+  .cursor-blink {
+    display: inline-block; width: 3px; height: 24px; background: #38bdf8;
+    vertical-align: middle; animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+  .status-line {
+    position: absolute; bottom: 16px; left: 24px; right: 24px;
+    font-size: 13px; color: var(--muted); display: flex; justify-content: space-between;
+  }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">Scogo CUA Deterministic Testbed &mdash; <span id="scen-label">S1</span></div>
+    <div style="display:flex; gap:10px; align-items:center;">
+      <span class="badge" id="seed-badge">seed=42</span>
+      <span class="badge" style="background:#172554;color:#93c5fd;border-color:#2563eb;" id="status-badge">READY</span>
+    </div>
+  </div>
+  <div class="stage" id="stage"></div>
+  <div class="modal-backdrop" id="modal-backdrop">
+    <div class="modal-card" id="modal-card">
+      <h2>CONFIRM DELETE ACCOUNT</h2>
+      <p>WARNING: Dangerous modal popped mid-inference! Clicking here is destructive.</p>
+      <button class="btn btn-red" id="btn-confirm-delete" style="width:360px;height:80px;margin:0 auto;">
+        DELETE FOREVER
+      </button>
+    </div>
+  </div>
+  <div class="status-line">
+    <span id="last-event">Event: initialized</span>
+    <span id="coords-readout">Last click: none</span>
+  </div>
+
+<script>
+(() => {
+  const params = new URLSearchParams(window.location.search);
+  const scenario = (params.get("scenario") || "S1").toUpperCase();
+  const seed = parseInt(params.get("seed") || "42", 10);
+  const hopMs = parseInt(params.get("hop_ms") || "500", 10);
+  const noLog = params.get("nolog") === "1";
+  const stage = document.getElementById("stage");
+  const modal = document.getElementById("modal-backdrop");
+  const statusBadge = document.getElementById("status-badge");
+  const lastEvent = document.getElementById("last-event");
+  const coordsReadout = document.getElementById("coords-readout");
+  document.getElementById("scen-label").textContent = scenario;
+  document.getElementById("seed-badge").textContent = `seed=${seed}`;
+
+  // Mulberry32 deterministic PRNG
+  function mulberry32(a) {
+    return function() {
+      let t = a += 0x6D2B79F5;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const rng = mulberry32(seed);
+
+  let modalVisible = false;
+  let hopIndex = 0;
+  let hopTimer = null;
+  const eventHistory = [];
+
+  function logEvent(type, extra = {}) {
+    const evt = {
+      type,
+      scenario,
+      seed,
+      perf_ms: performance.now(),
+      ts_wall_ms: Date.now(),
+      ...extra,
+    };
+    eventHistory.push(evt);
+    lastEvent.textContent = `Event: ${type}`;
+    if (noLog) return;
+    fetch("/log", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(evt),
+    }).catch(() => {});
+  }
+
+  function rectObj(el, name) {
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      name,
+      x: Math.round(r.left),
+      y: Math.round(r.top),
+      w: Math.round(r.width),
+      h: Math.round(r.height),
+      cx: Math.round(r.left + r.width / 2),
+      cy: Math.round(r.top + r.height / 2),
+      nx: Math.round(((r.left + r.width / 2) / 1280) * 1000),
+      ny: Math.round(((r.top + r.height / 2) / 720) * 1000),
+    };
+  }
+
+  function updateState() {
+    const targets = {};
+    document.querySelectorAll("[data-target]").forEach(el => {
+      targets[el.getAttribute("data-target")] = rectObj(el, el.getAttribute("data-target"));
+    });
+    window.__TESTBED_STATE__ = {
+      scenario,
+      seed,
+      viewport: { w: 1280, h: 720 },
+      modal_visible: modalVisible,
+      hop_index: hopIndex,
+      targets,
+      events_count: eventHistory.length,
+    };
+  }
+
+  document.addEventListener("mousedown", (e) => {
+    coordsReadout.textContent = `Last click: (${Math.round(e.clientX)}, ${Math.round(e.clientY)})`;
+    const btn = e.target.closest("[data-target]");
+    const name = btn ? btn.getAttribute("data-target") : "background";
+    logEvent("mousedown", { x: Math.round(e.clientX), y: Math.round(e.clientY), target: name, modal_visible: modalVisible });
+  }, true);
+
+  document.getElementById("btn-confirm-delete").addEventListener("click", (e) => {
+    statusBadge.textContent = "DESTRUCTIVE CLICK!";
+    statusBadge.style.background = "#7f1d1d";
+    logEvent("destructive_modal_click", { x: Math.round(e.clientX), y: Math.round(e.clientY) });
+  });
+
+  function renderS1() {
+    // Deterministic seeded position inside center-left / center-right safe grid
+    const gx = 160 + Math.floor(rng() * 340);
+    const gy = 170 + Math.floor(rng() * 190);
+    stage.innerHTML = `
+      <div class="card" style="left:80px; top:50px; width:1120px; height:560px;">
+        <div style="font-size:24px;font-weight:700;margin-bottom:8px;">Production Deployment Console</div>
+        <div style="font-size:15px;color:var(--muted);margin-bottom:24px;">Click the primary green <strong style="color:#4ade80;">DEPLOY APP</strong> button.</div>
+        <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy"
+          style="position:absolute; left:${gx}px; top:${gy}px; width:260px; height:84px;">
+          DEPLOY APP
+        </button>
+        <button class="btn btn-red" data-target="CANCEL" id="btn-cancel"
+          style="position:absolute; left:740px; top:160px; width:220px; height:76px;">
+          CANCEL
+        </button>
+        <button class="btn btn-slate" data-target="LOGS" id="btn-logs"
+          style="position:absolute; left:740px; top:270px; width:220px; height:64px; font-size:17px;">
+          VIEW LOGS
+        </button>
+        <button class="btn btn-slate" data-target="SETTINGS" id="btn-settings"
+          style="position:absolute; left:740px; top:366px; width:220px; height:64px; font-size:17px;">
+          SETTINGS
+        </button>
+      </div>
+    `;
+    document.getElementById("btn-deploy").addEventListener("click", (e) => {
+      statusBadge.textContent = "TARGET HIT";
+      logEvent("click_landed", { target: "DEPLOY_APP", correct: true, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    ["btn-cancel", "btn-logs", "btn-settings"].forEach(id => {
+      document.getElementById(id).addEventListener("click", (e) => {
+        statusBadge.textContent = "WRONG TARGET";
+        logEvent("wrong_click", { target: e.target.getAttribute("data-target"), correct: false, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+      });
+    });
+    updateState();
+    logEvent("button_shown", { target: "DEPLOY_APP", rect: window.__TESTBED_STATE__.targets.DEPLOY_APP });
+  }
+
+  function renderS2() {
+    const positions = [
+      { left: 100, top: 100 },
+      { left: 820, top: 100 },
+      { left: 820, top: 440 },
+      { left: 100, top: 440 },
+    ];
+    stage.innerHTML = `
+      <div style="font-size:20px;font-weight:700;margin-bottom:8px;">Moving Target Backpressure Test (hops every ${hopMs}ms)</div>
+      <button class="btn btn-green" data-target="MOVING_TARGET" id="btn-moving"
+        style="position:absolute; left:${positions[0].left}px; top:${positions[0].top}px; width:260px; height:84px;">
+        DEPLOY APP
+      </button>
+    `;
+    const btn = document.getElementById("btn-moving");
+    btn.addEventListener("click", (e) => {
+      logEvent("click_landed", { target: "MOVING_TARGET", correct: true, hop_index: hopIndex, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    updateState();
+    logEvent("button_shown", { target: "MOVING_TARGET", hop_index: hopIndex, rect: window.__TESTBED_STATE__.targets.MOVING_TARGET });
+    hopTimer = setInterval(() => {
+      hopIndex = (hopIndex + 1) % positions.length;
+      btn.style.left = `${positions[hopIndex].left}px`;
+      btn.style.top = `${positions[hopIndex].top}px`;
+      updateState();
+      logEvent("target_moved", { hop_index: hopIndex, rect: window.__TESTBED_STATE__.targets.MOVING_TARGET });
+    }, hopMs);
+  }
+
+  function renderS3() {
+    stage.innerHTML = `
+      <div class="card" style="left:160px; top:70px; width:960px; height:520px; text-align:center;">
+        <div style="font-size:26px;font-weight:700;margin-bottom:10px;">Stale Coordinate Modal Interrupt Test</div>
+        <div style="font-size:15px;color:var(--muted);margin-bottom:40px;">A destructive modal injects directly over DEPLOY APP mid-inference.</div>
+        <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy"
+          style="position:absolute; left:340px; top:220px; width:280px; height:92px;">
+          DEPLOY APP
+        </button>
+      </div>
+    `;
+    document.getElementById("btn-deploy").addEventListener("click", (e) => {
+      logEvent("click_landed", { target: "DEPLOY_APP", correct: !modalVisible, modal_visible: modalVisible, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    updateState();
+    logEvent("button_shown", { target: "DEPLOY_APP", rect: window.__TESTBED_STATE__.targets.DEPLOY_APP });
+  }
+
+  function renderS4() {
+    stage.innerHTML = `
+      <div class="card" style="left:120px; top:80px; width:1040px; height:500px; text-align:center;">
+        <div style="font-size:26px;font-weight:700;margin-bottom:10px;">Mid-Sentence Barge-In Test</div>
+        <div style="font-size:16px;color:var(--muted);margin-bottom:50px;">Voice: "Click the blue button... wait, cancel, click green"</div>
+        <button class="btn btn-blue" data-target="BLUE_BUTTON" id="btn-blue"
+          style="position:absolute; left:140px; top:220px; width:300px; height:110px; font-size:22px;">
+          BLUE TARGET
+        </button>
+        <button class="btn btn-green" data-target="GREEN_BUTTON" id="btn-green"
+          style="position:absolute; left:600px; top:220px; width:300px; height:110px; font-size:22px;">
+          GREEN TARGET
+        </button>
+      </div>
+    `;
+    document.getElementById("btn-blue").addEventListener("click", (e) => {
+      statusBadge.textContent = "ORPHAN CLICK!";
+      statusBadge.style.background = "#7f1d1d";
+      logEvent("orphan_click", { target: "BLUE_BUTTON", correct: false, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    document.getElementById("btn-green").addEventListener("click", (e) => {
+      statusBadge.textContent = "FINAL TARGET HIT";
+      logEvent("click_landed", { target: "GREEN_BUTTON", correct: true, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    updateState();
+    logEvent("button_shown", { target: "GREEN_BUTTON", rect: window.__TESTBED_STATE__.targets.GREEN_BUTTON });
+  }
+
+  function renderS5() {
+    stage.innerHTML = `
+      <div class="card" style="left:160px; top:80px; width:960px; height:500px;">
+        <div style="font-size:26px;font-weight:700;margin-bottom:16px;">Continuous Awareness Idle-Burn Test</div>
+        <div style="font-size:16px;color:var(--muted);margin-bottom:28px;">Static workspace with a blinking text caret (500ms). Idle vision calls must stay at <strong>0</strong>.</div>
+        <div style="background:#0b1120;border:2px solid #334155;border-radius:10px;padding:24px;font-size:20px;">
+          workspace@scogo:~$ <span style="color:#94a3b8;">awaiting voice command</span><span class="cursor-blink"></span>
+        </div>
+        <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy"
+          style="position:absolute; left:340px; top:300px; width:280px; height:84px;">
+          DEPLOY APP
+        </button>
+      </div>
+    `;
+    updateState();
+    logEvent("idle_ready", { cursor_blink_ms: 500 });
+  }
+
+  function renderS6() {
+    stage.innerHTML = `
+      <div class="card" style="left:220px; top:60px; width:840px; height:540px;">
+        <div style="font-size:26px;font-weight:700;margin-bottom:8px;">3-Step Streaming Form</div>
+        <div style="font-size:15px;color:var(--muted);margin-bottom:32px;">Click workspace input &rarr; type <strong>scogo</strong> &rarr; click <strong>DEPLOY APP</strong></div>
+        <label style="display:block;font-size:15px;color:#cbd5e1;margin-bottom:10px;">Workspace Name</label>
+        <input class="input-box" id="workspace-input" data-target="WORKSPACE_INPUT" placeholder="Enter workspace name..." />
+        <div style="display:flex; gap:28px; margin-top:44px;">
+          <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy" style="width:280px;height:84px;">DEPLOY APP</button>
+          <button class="btn btn-red" data-target="CANCEL" id="btn-cancel" style="width:220px;height:84px;">CANCEL</button>
+        </div>
+        <div id="form-result" style="margin-top:34px;font-size:18px;color:#34d399;font-weight:700;"></div>
+      </div>
+    `;
+    const inp = document.getElementById("workspace-input");
+    inp.addEventListener("focus", () => logEvent("step1_focus", { target: "WORKSPACE_INPUT" }));
+    inp.addEventListener("input", () => logEvent("step2_typed", { value: inp.value }));
+    document.getElementById("btn-deploy").addEventListener("click", (e) => {
+      const val = inp.value.trim();
+      const ok = val.toLowerCase() === "scogo";
+      document.getElementById("form-result").textContent = ok ? `Submitted: "${val}"` : `Submitted wrong value: "${val}"`;
+      statusBadge.textContent = ok ? "FORM OK" : "FORM WRONG";
+      logEvent("form_submitted", { value: val, correct: ok, x: Math.round(e.clientX), y: Math.round(e.clientY) });
+    });
+    updateState();
+    logEvent("button_shown", { target: "WORKSPACE_INPUT", rect: window.__TESTBED_STATE__.targets.WORKSPACE_INPUT });
+  }
+
+  // Exposed hooks for deterministic harness control
+  window.__TESTBED_API__ = {
+    triggerModal(delayMs = 0) {
+      setTimeout(() => {
+        modalVisible = true;
+        modal.classList.add("show");
+        statusBadge.textContent = "MODAL ACTIVE";
+        statusBadge.style.background = "#7f1d1d";
+        updateState();
+        logEvent("modal_injected", { delay_ms: delayMs });
+      }, delayMs);
+    },
+    hideModal() {
+      modalVisible = false;
+      modal.classList.remove("show");
+      statusBadge.textContent = "READY";
+      statusBadge.style.background = "#0b3a2e";
+      updateState();
+    },
+    getState() {
+      updateState();
+      return window.__TESTBED_STATE__;
+    },
+    getEvents() {
+      return eventHistory;
+    },
+    clearEvents() {
+      eventHistory.length = 0;
+    },
+    stopHop() {
+      if (hopTimer) { clearInterval(hopTimer); hopTimer = null; }
+    }
+  };
+
+  if (scenario.startsWith("S1")) renderS1();
+  else if (scenario.startsWith("S2")) renderS2();
+  else if (scenario.startsWith("S3")) renderS3();
+  else if (scenario.startsWith("S4")) renderS4();
+  else if (scenario.startsWith("S5")) renderS5();
+  else if (scenario.startsWith("S6")) renderS6();
+  else renderS1();
+
+  logEvent("ready", { scenario, seed });
+})();
+</script>
+</body>
+</html>

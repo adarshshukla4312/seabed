@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "subsecond-cua"
+version = "0.1.0"
+description = "Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn — with incremental local versioning."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx[http2]>=0.27.0",
+    "opencv-python-headless>=4.10.0",
+    "numpy>=1.26.0",
+    "pillow>=10.4.0",
+    "matplotlib>=3.9.0",
+    "playwright>=1.48.0",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "websockets>=13.0",
+    "aiortc>=1.9.0",
+    "av>=12.0.0",
+    "mss>=9.0.0",
+    "onnxruntime>=1.19.0",
+    "silero-vad>=5.1.0",
+    "pydantic>=2.9.0",
+]
+
+[project.optional-dependencies]
+stt = [
+    "moonshine-voice>=0.1.0",
+    "faster-whisper>=1.1.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["."]

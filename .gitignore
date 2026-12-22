@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Secrets & local config
+.env
+*.pem
+*.key
+
+# Caches & scratch
+.cache/
+*.tmp
+tmp/
+/results/dry_run/
+/results/calibration/
+benchmark/replay_audio/*.raw
+demo/frames/
+
+# OS
+.DS_Store
+Thumbs.db

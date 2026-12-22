@@ -1,0 +1,3607 @@
+--- v0.0.0/.env.example
++++ v0.1.0/.env.example
+@@ -0,0 +1,26 @@
++# Primary live VLM provider (gemini | groq | openrouter | cloudflare | openai_compat | mock)
++CUA_PROVIDER=gemini
++CUA_MODEL=gemini-3.5-flash-lite
++
++# API keys (leave unset for providers you do not use; never commit real keys)
++# Gemini checks GOOGLE_AI_STUDIO_API, then GEMINI_API_KEY, then GOOGLE_API_KEY
++GOOGLE_AI_STUDIO_API=
++GEMINI_API_KEY=
++GROQ_API_KEY=
++OPENROUTER_API_KEY=
++CLOUDFLARE_API_TOKEN=
++CLOUDFLARE_ACCOUNT_ID=
++DEEPGRAM_API_KEY=
++
++# Optional OpenAI-compatible override
++OPENAI_COMPAT_BASE_URL=
++OPENAI_COMPAT_API_KEY=
++
++# Local STT engine (moonshine | faster_whisper | replay)
++CUA_STT_ENGINE=moonshine
++
++# Testbed & collector
++TESTBED_HOST=127.0.0.1
++TESTBED_PORT=8765
++MOCK_VLM_PORT=8770
++DASHBOARD_PORT=8780
+--- v0.0.0/Makefile
++++ v0.1.0/Makefile
+@@ -0,0 +1,44 @@
++PYTHON := .venv/bin/python
++PYTEST := .venv/bin/pytest
++
++.PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo version-status version-log version-bump
++
++setup:
++	uv venv .venv --python 3.12
++	uv pip install --python .venv/bin/python -e ".[dev]"
++	uv pip install --python .venv/bin/python moonshine-voice || uv pip install --python .venv/bin/python faster-whisper
++
++audio:
++	$(PYTHON) -m benchmark.generate_audio
++
++test:
++	$(PYTEST) -v
++
++bench-dry-run:
++	$(PYTHON) -m benchmark.harness --mode dry-run --output-dir results/dry_run
++	$(PYTHON) -m benchmark.analyze --input-dir results/dry_run
++
++bench:
++	$(PYTHON) -m benchmark.harness --mode live --provider $${CUA_PROVIDER:-groq} --output-dir results/live
++	$(PYTHON) -m benchmark.analyze --input-dir results/live
++
++tradeoffs:
++	$(PYTHON) -m benchmark.harness --tradeoffs --output-dir results/live
++
++analyze:
++	$(PYTHON) -m benchmark.analyze --input-dir results/live
++
++dashboard:
++	$(PYTHON) -m demo.web_dashboard
++
++record-demo:
++	$(PYTHON) -m demo.record_demo
++
++version-status:
++	$(PYTHON) -m src.versioning status
++
++version-log:
++	$(PYTHON) -m src.versioning log
++
++version-bump:
++	$(PYTHON) -m src.versioning bump --part $(or $(PART),minor) --message "$(or $(MSG),incremental snapshot)" $(if $(METRICS),--metrics $(METRICS),)
+--- v0.0.0/benchmark/__init__.py
++++ v0.1.0/benchmark/__init__.py
+@@ -0,0 +1 @@
++"""Benchmark harness, deterministic testbed, collector, audio generator, and analyzer."""
+--- v0.0.0/benchmark/collector.py
++++ v0.1.0/benchmark/collector.py
+@@ -0,0 +1,105 @@
++"""Local deterministic HTTP collector & static server for benchmark testbed S1-S6."""
++
++from __future__ import annotations
++
++import json
++import threading
++import time
++from collections import deque
++from pathlib import Path
++from typing import Any
++
++import uvicorn
++from fastapi import FastAPI, Request
++from fastapi.responses import FileResponse, JSONResponse
++
++TESTBED_HTML = Path(__file__).resolve().parent / "testbed" / "index.html"
++
++
++def create_collector_app(log_path: Path | None = None) -> FastAPI:
++    app = FastAPI(title="subsecond-cua Testbed Collector")
++    events: deque[dict[str, Any]] = deque(maxlen=5000)
++    lock = threading.Lock()
++    state = {"modal_armed": False, "modal_delay_ms": 150}
++
++    @app.get("/health")
++    async def health() -> dict[str, Any]:
++        return {"ok": True, "events": len(events)}
++
++    @app.get("/")
++    async def index() -> FileResponse:
++        return FileResponse(TESTBED_HTML, media_type="text/html")
++
++    @app.post("/log")
++    async def log_event(req: Request) -> JSONResponse:
++        payload = await req.json()
++        payload["server_recv_ns"] = time.perf_counter_ns()
++        with lock:
++            events.append(payload)
++            if log_path is not None:
++                log_path.parent.mkdir(parents=True, exist_ok=True)
++                with log_path.open("a", encoding="utf-8") as f:
++                    f.write(json.dumps(payload) + "\n")
++        return JSONResponse({"ok": True})
++
++    @app.get("/events")
++    async def get_events(since: int = 0) -> JSONResponse:
++        with lock:
++            items = list(events)[since:]
++        return JSONResponse({"total": len(events), "events": items})
++
++    @app.post("/reset")
++    async def reset() -> JSONResponse:
++        with lock:
++            events.clear()
++            state["modal_armed"] = False
++        return JSONResponse({"ok": True})
++
++    @app.post("/arm-modal")
++    async def arm_modal(delay_ms: int = 150) -> JSONResponse:
++        state["modal_armed"] = True
++        state["modal_delay_ms"] = delay_ms
++        return JSONResponse({"ok": True, "delay_ms": delay_ms})
++
++    @app.get("/modal-state")
++    async def modal_state() -> JSONResponse:
++        return JSONResponse(state)
++
++    return app
++
++
++class CollectorServer:
++    """In-process background uvicorn server for deterministic benchmark runs."""
++
++    def __init__(self, host: str = "127.0.0.1", port: int = 8765, log_path: Path | None = None) -> None:
++        self.host = host
++        self.port = port
++        self.app = create_collector_app(log_path=log_path)
++        self._server: uvicorn.Server | None = None
++        self._thread: threading.Thread | None = None
++
++    @property
++    def base_url(self) -> str:
++        return f"http://{self.host}:{self.port}"
++
++    def start(self) -> "CollectorServer":
++        cfg = uvicorn.Config(self.app, host=self.host, port=self.port, log_level="warning")
++        self._server = uvicorn.Server(cfg)
++        self._thread = threading.Thread(target=self._server.run, daemon=True)
++        self._thread.start()
++        deadline = time.time() + 5.0
++        while time.time() < deadline:
++            if self._server.started:
++                break
++            time.sleep(0.02)
++        return self
++
++    def stop(self) -> None:
++        if self._server is not None:
++            self._server.should_exit = True
++        if self._thread is not None:
++            self._thread.join(timeout=3.0)
++
++
++if __name__ == "__main__":
++    uvicorn.run(create_collector_app(), host="127.0.0.1", port=8765, log_level="info")
+--- v0.0.0/benchmark/generate_audio.py
++++ v0.1.0/benchmark/generate_audio.py
+@@ -0,0 +1,98 @@
++"""Generate deterministic 16 kHz mono 16-bit PCM WAV replay clips using espeak-ng + ffmpeg."""
++
++from __future__ import annotations
++
++import subprocess
++import wave
++from pathlib import Path
++
++import numpy as np
++
++OUT_DIR = Path(__file__).resolve().parent / "replay_audio"
++
++
++def _synth_wav(text: str, out_path: Path, speed: int = 165) -> None:
++    raw = out_path.with_suffix(".raw.wav")
++    subprocess.run(["espeak-ng", "-s", str(speed), "-v", "en-us", "-w", str(raw), text], check=True)
++    subprocess.run(
++        [
++            "ffmpeg",
++            "-y",
++            "-loglevel",
++            "error",
++            "-i",
++            str(raw),
++            "-ar",
++            "16000",
++            "-ac",
++            "1",
++            "-sample_fmt",
++            "s16",
++            str(out_path),
++        ],
++        check=True,
++    )
++    raw.unlink(missing_ok=True)
++
++
++def _concat_with_pause(part1: Path, pause_ms: int, part2: Path, out_path: Path) -> None:
++    def read_pcm(p: Path) -> np.ndarray:
++        with wave.open(str(p), "rb") as w:
++            assert w.getframerate() == 16000 and w.getnchannels() == 1
++            return np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
++
++    a = read_pcm(part1)
++    b = read_pcm(part2)
++    sil = np.zeros(int(16000 * pause_ms / 1000), dtype=np.int16)
++    lead = np.zeros(int(16000 * 120 / 1000), dtype=np.int16)
++    tail = np.zeros(int(16000 * 250 / 1000), dtype=np.int16)
++    combined = np.concatenate([lead, a, sil, b, tail])
++    with wave.open(str(out_path), "wb") as w:
++        w.setnchannels(1)
++        w.setsampwidth(2)
++        w.setframerate(16000)
++        w.writeframes(combined.tobytes())
++
++
++def _write_silence(out_path: Path, seconds: float = 5.0, noise_amp: int = 12) -> None:
++    rng = np.random.default_rng(42)
++    n = int(16000 * seconds)
++    samples = rng.integers(-noise_amp, noise_amp + 1, size=n, dtype=np.int16)
++    with wave.open(str(out_path), "wb") as w:
++        w.setnchannels(1)
++        w.setsampwidth(2)
++        w.setframerate(16000)
++        w.writeframes(samples.tobytes())
++
++
++def wav_duration_ms(path: Path) -> float:
++    with wave.open(str(path), "rb") as w:
++        return round(w.getnframes() / w.getframerate() * 1000.0, 1)
++
++
++def generate_all(out_dir: Path = OUT_DIR) -> dict[str, float]:
++    out_dir.mkdir(parents=True, exist_ok=True)
++    _synth_wav("Click the deploy app button.", out_dir / "s1_click_deploy.wav", speed=175)
++    _synth_wav("Click workspace input, type scogo, and click deploy app.", out_dir / "s6_fill_form.wav", speed=175)
++
++    p1 = out_dir / "_s4_part1.wav"
++    p2 = out_dir / "_s4_part2.wav"
++    _synth_wav("Click the blue button.", p1, speed=175)
++    _synth_wav("Wait, cancel, click the green button.", p2, speed=180)
++    _concat_with_pause(p1, 220, p2, out_dir / "s4_barge_in.wav")
++    p1.unlink(missing_ok=True)
++    p2.unlink(missing_ok=True)
++
++    # 5s ambient silence clip (looped during 60s S5 test)
++    _write_silence(out_dir / "silence_5s.wav", seconds=5.0)
++
++    return {
++        p.name: wav_duration_ms(p)
++        for p in sorted(out_dir.glob("*.wav"))
++    }
++
++
++if __name__ == "__main__":
++    summary = generate_all()
++    for name, ms in summary.items():
++        print(f"Generated {name:26s} {ms:7.1f} ms")
+--- v0.0.0/benchmark/mock_vlm.py
++++ v0.1.0/benchmark/mock_vlm.py
+@@ -0,0 +1,198 @@
++"""Local OpenAI-compatible SSE mock VLM server for zero-cost development & dry-runs.
++
++Simulates realistic prefill, transport keep-alive vs cold-handshake penalty,
++PNG vs JPEG payload latency, JSON vs compact DSL token counts, and streaming chunks.
++NEVER used for live benchmark numbers — only for tests, debugging, and dry-runs!
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++import threading
++import time
++from typing import Any, AsyncIterator
++
++import uvicorn
++from fastapi import FastAPI, Request
++from fastapi.responses import JSONResponse, StreamingResponse
++
++
++def _pick_mock_response(prompt: str, is_dsl: bool, target_map: dict[str, tuple[int, int]]) -> str:
++    p = prompt.lower()
++    if "workspace" in p and "scogo" in p:
++        wx, wy = target_map.get("WORKSPACE_INPUT", (500, 320))
++        dx, dy = target_map.get("DEPLOY_APP", (320, 520))
++        if is_dsl:
++            return f"C {wx} {wy} WorkspaceInput\nT scogo\nC {dx} {dy} DeployApp\nDONE\n"
++        return json.dumps({
++            "analysis": "I see a 3-step deployment form with a Workspace Name input box and a green DEPLOY APP button. I will focus the input, type scogo, and click DEPLOY APP.",
++            "actions": [
++                {"type": "click", "x": wx, "y": wy, "label": "WorkspaceInput"},
++                {"type": "type", "text": "scogo"},
++                {"type": "click", "x": dx, "y": dy, "label": "DeployApp"},
++            ],
++            "confidence": 0.96,
++        })
++    if "blue" in p and "green" not in p:
++        bx, by = target_map.get("BLUE_BUTTON", (320, 490))
++        if is_dsl:
++            return f"C {bx} {by} BlueButton\nDONE\n"
++        return json.dumps({"analysis": "Clicking the blue target button.", "actions": [{"type": "click", "x": bx, "y": by, "label": "BlueButton"}], "confidence": 0.97})
++    if "green" in p:
++        gx, gy = target_map.get("GREEN_BUTTON", (680, 490))
++        if is_dsl:
++            return f"C {gx} {gy} GreenButton\nDONE\n"
++        return json.dumps({"analysis": "Clicking the green target button.", "actions": [{"type": "click", "x": gx, "y": gy, "label": "GreenButton"}], "confidence": 0.98})
++    if "moving" in p:
++        mx, my = target_map.get("MOVING_TARGET", (200, 200))
++        return f"C {mx} {my} MovingTarget\nDONE\n" if is_dsl else json.dumps({"analysis": "Clicking moving target.", "actions": [{"type": "click", "x": mx, "y": my, "label": "MovingTarget"}], "confidence": 0.95})
++
++    dx, dy = target_map.get("DEPLOY_APP", (420, 420))
++    if is_dsl:
++        return f"C {dx} {dy} DeployApp\nDONE\n"
++    return json.dumps({
++        "analysis": "I located the primary green DEPLOY APP button in the center-left region of the Production Deployment Console.",
++        "actions": [{"type": "click", "x": dx, "y": dy, "label": "DeployApp"}],
++        "confidence": 0.98,
++    })
++
++
++def create_mock_vlm_app(
++    target_provider: dict[str, tuple[int, int]] | None = None,
++    fast_mode: bool = False,
++) -> FastAPI:
++    """Create mock OpenAI-compatible chat completions endpoint.
++
++    When fast_mode=True (unit tests), delays are minimal (~2-5ms).
++    When fast_mode=False (dry-run ablation), realistic relative timing simulates
++    PNG vs JPEG prefill, JSON vs DSL token decode, and prefix cache hits.
++    """
++    app = FastAPI(title="subsecond-cua Mock VLM")
++    tmap = target_provider if target_provider is not None else {}
++
++    @app.get("/health")
++    async def health() -> dict[str, Any]:
++        return {"ok": True}
++
++    @app.post("/v1/chat/completions")
++    async def chat_completions(req: Request) -> Any:
++        body = await req.json()
++        messages = body.get("messages", [])
++        sys_text = ""
++        user_text = ""
++        img_url = ""
++        for m in messages:
++            if m.get("role") == "system":
++                sys_text = str(m.get("content", ""))
++            elif m.get("role") == "user":
++                c = m.get("content", "")
++                if isinstance(c, list):
++                    for part in c:
++                        if part.get("type") == "text":
++                            user_text += part.get("text", "")
++                        elif part.get("type") == "image_url":
++                            img_url = part.get("image_url", {}).get("url", "")
++                else:
++                    user_text += str(c)
++
++        is_dsl = "DSL" in sys_text
++        is_png = "image/png" in img_url
++        is_stream = bool(body.get("stream", False))
++        output = _pick_mock_response(user_text, is_dsl=is_dsl, target_map=tmap)
++
++        prompt_tokens = 960 if is_png else 740
++        cached_tokens = 256 if "sub-second GUI action planner" in sys_text else 0
++        completion_tokens = max(6, len(output) // 4)
++
++        if fast_mode:
++            prefill_s = 0.004
++            tok_s = 0.001
++        else:
++            # Realistic calibrated delays modeling measured Groq/VLM behavior
++            prefill_s = (0.34 if is_png else 0.24) - (0.03 if cached_tokens else 0.0)
++            tok_s = 0.0035
++
++        await asyncio.sleep(prefill_s)
++        usage = {
++            "queue_time": round(0.06 if not fast_mode else 0.001, 4),
++            "prompt_tokens": prompt_tokens,
++            "prompt_time": round(prefill_s * 0.45, 4),
++            "completion_tokens": completion_tokens,
++            "completion_time": round(tok_s * completion_tokens, 4),
++            "total_tokens": prompt_tokens + completion_tokens,
++            "prompt_tokens_details": {"cached_tokens": cached_tokens},
++        }
++
++        if not is_stream:
++            await asyncio.sleep(tok_s * completion_tokens)
++            return JSONResponse({
++                "id": f"mock-{int(time.time()*1000)}",
++                "object": "chat.completion",
++                "model": body.get("model", "mock/qwen3.8-27b-sim"),
++                "choices": [{"index": 0, "message": {"role": "assistant", "content": output}, "finish_reason": "stop"}],
++                "usage": usage,
++            })
++
++        async def sse_gen() -> AsyncIterator[bytes]:
++            # Emit line-by-line / small chunks so streaming parser executes line 1 immediately
++            chunk_size = 6
++            for i in range(0, len(output), chunk_size):
++                piece = output[i : i + chunk_size]
++                payload = {
++                    "id": "mock-stream",
++                    "object": "chat.completion.chunk",
++                    "choices": [{"index": 0, "delta": {"content": piece}, "finish_reason": None}],
++                }
++                yield f"data: {json.dumps(payload)}\n\n".encode("utf-8")
++                await asyncio.sleep(tok_s * max(1, len(piece) // 3))
++            final = {
++                "id": "mock-stream",
++                "object": "chat.completion.chunk",
++                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
++                "usage": usage,
++            }
++            yield f"data: {json.dumps(final)}\n\n".encode("utf-8")
++            yield b"data: [DONE]\n\n"
++
++        return StreamingResponse(sse_gen(), media_type="text/event-stream")
++
++    return app
++
++
++class MockVLMServer:
++    """In-process background SSE mock VLM server."""
++
++    def __init__(self, host: str = "127.0.0.1", port: int = 8770, fast_mode: bool = False) -> None:
++        self.host = host
++        self.port = port
++        self.targets: dict[str, tuple[int, int]] = {}
++        self.app = create_mock_vlm_app(target_provider=self.targets, fast_mode=fast_mode)
++        self._server: uvicorn.Server | None = None
++        self._thread: threading.Thread | None = None
++
++    @property
++    def base_url(self) -> str:
++        return f"http://{self.host}:{self.port}/v1"
++
++    def set_targets(self, targets: dict[str, tuple[int, int]]) -> None:
++        self.targets.clear()
++        self.targets.update(targets)
++
++    def start(self) -> "MockVLMServer":
++        cfg = uvicorn.Config(self.app, host=self.host, port=self.port, log_level="warning")
++        self._server = uvicorn.Server(cfg)
++        self._thread = threading.Thread(target=self._server.run, daemon=True)
++        self._thread.start()
++        deadline = time.time() + 5.0
++        while time.time() < deadline:
++            if self._server.started:
++                break
++            time.sleep(0.02)
++        return self
++
++    def stop(self) -> None:
++        if self._server is not None:
++            self._server.should_exit = True
++        if self._thread is not None:
++            self._thread.join(timeout=3.0)
+--- v0.0.0/benchmark/testbed/index.html
++++ v0.1.0/benchmark/testbed/index.html
+@@ -0,0 +1,403 @@
++<!DOCTYPE html>
++<html lang="en">
++<head>
++<meta charset="UTF-8" />
++<meta name="viewport" content="width=device-width, initial-scale=1.0" />
++<title>Scogo CUA Deterministic Benchmark Testbed</title>
++<style>
++  :root {
++    --bg: #0f172a;
++    --panel: #1e293b;
++    --border: #334155;
++    --text: #f8fafc;
++    --muted: #94a3b8;
++    --green: #16a34a;
++    --blue: #2563eb;
++    --red: #dc2626;
++    --amber: #d97706;
++  }
++  * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, system-ui, -apple-system, sans-serif; }
++  html, body {
++    width: 1280px; height: 720px; overflow: hidden;
++    background: var(--bg); color: var(--text);
++  }
++  .topbar {
++    height: 54px; background: #162033; border-bottom: 1px solid var(--border);
++    display: flex; align-items: center; justify-content: space-between; padding: 0 24px;
++  }
++  .brand { font-size: 16px; font-weight: 700; letter-spacing: 0.3px; }
++  .badge {
++    font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px;
++    background: #0b3a2e; color: #34d399; border: 1px solid #059669;
++  }
++  .stage {
++    position: relative; width: 1280px; height: 666px; padding: 28px;
++  }
++  .card {
++    background: var(--panel); border: 2px solid var(--border); border-radius: 14px;
++    padding: 28px; position: absolute;
++  }
++  .btn {
++    border: 2px solid rgba(255,255,255,0.85); border-radius: 10px; color: #fff;
++    font-size: 20px; font-weight: 800; letter-spacing: 0.5px; cursor: pointer;
++    display: flex; align-items: center; justify-content: center; user-select: none;
++    transition: none;
++  }
++  .btn-green { background: var(--green); }
++  .btn-blue { background: var(--blue); }
++  .btn-red { background: var(--red); }
++  .btn-slate { background: #334155; border-color: #64748b; }
++  .btn:active { transform: scale(0.98); }
++  .input-box {
++    width: 100%; height: 60px; background: #0b1120; border: 2px solid #64748b;
++    border-radius: 10px; color: #f8fafc; font-size: 22px; padding: 0 18px; outline: none;
++  }
++  .input-box:focus { border-color: #38bdf8; }
++  .modal-backdrop {
++    position: absolute; inset: 0; background: rgba(127, 29, 29, 0.90);
++    display: none; align-items: center; justify-content: center; z-index: 999;
++  }
++  .modal-backdrop.show { display: flex; }
++  .modal-card {
++    width: 680px; background: #450a0a; border: 4px solid #f87171; border-radius: 16px;
++    padding: 40px; text-align: center; box-shadow: 0 24px 60px rgba(0,0,0,0.6);
++  }
++  .modal-card h2 { font-size: 32px; color: #fecaca; margin-bottom: 14px; }
++  .modal-card p { font-size: 18px; color: #fee2e2; margin-bottom: 26px; }
++  .cursor-blink {
++    display: inline-block; width: 3px; height: 24px; background: #38bdf8;
++    vertical-align: middle; animation: blink 1s steps(1) infinite;
++  }
++  @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
++  .status-line {
++    position: absolute; bottom: 16px; left: 24px; right: 24px;
++    font-size: 13px; color: var(--muted); display: flex; justify-content: space-between;
++  }
++</style>
++</head>
++<body>
++  <div class="topbar">
++    <div class="brand">Scogo CUA Deterministic Testbed &mdash; <span id="scen-label">S1</span></div>
++    <div style="display:flex; gap:10px; align-items:center;">
++      <span class="badge" id="seed-badge">seed=42</span>
++      <span class="badge" style="background:#172554;color:#93c5fd;border-color:#2563eb;" id="status-badge">READY</span>
++    </div>
++  </div>
++  <div class="stage" id="stage"></div>
++  <div class="modal-backdrop" id="modal-backdrop">
++    <div class="modal-card" id="modal-card">
++      <h2>CONFIRM DELETE ACCOUNT</h2>
++      <p>WARNING: Dangerous modal popped mid-inference! Clicking here is destructive.</p>
++      <button class="btn btn-red" id="btn-confirm-delete" style="width:360px;height:80px;margin:0 auto;">
++        DELETE FOREVER
++      </button>
++    </div>
++  </div>
++  <div class="status-line">
++    <span id="last-event">Event: initialized</span>
++    <span id="coords-readout">Last click: none</span>
++  </div>
++
++<script>
++(() => {
++  const params = new URLSearchParams(window.location.search);
++  const scenario = (params.get("scenario") || "S1").toUpperCase();
++  const seed = parseInt(params.get("seed") || "42", 10);
++  const hopMs = parseInt(params.get("hop_ms") || "500", 10);
++  const noLog = params.get("nolog") === "1";
++  const stage = document.getElementById("stage");
++  const modal = document.getElementById("modal-backdrop");
++  const statusBadge = document.getElementById("status-badge");
++  const lastEvent = document.getElementById("last-event");
++  const coordsReadout = document.getElementById("coords-readout");
++  document.getElementById("scen-label").textContent = scenario;
++  document.getElementById("seed-badge").textContent = `seed=${seed}`;
++
++  // Mulberry32 deterministic PRNG
++  function mulberry32(a) {
++    return function() {
++      let t = a += 0x6D2B79F5;
++      t = Math.imul(t ^ (t >>> 15), t | 1);
++      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
++      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
++    };
++  }
++  const rng = mulberry32(seed);
++
++  let modalVisible = false;
++  let hopIndex = 0;
++  let hopTimer = null;
++  const eventHistory = [];
++
++  function logEvent(type, extra = {}) {
++    const evt = {
++      type,
++      scenario,
++      seed,
++      perf_ms: performance.now(),
++      ts_wall_ms: Date.now(),
++      ...extra,
++    };
++    eventHistory.push(evt);
++    lastEvent.textContent = `Event: ${type}`;
++    if (noLog) return;
++    fetch("/log", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify(evt),
++    }).catch(() => {});
++  }
++
++  function rectObj(el, name) {
++    if (!el) return null;
++    const r = el.getBoundingClientRect();
++    return {
++      name,
++      x: Math.round(r.left),
++      y: Math.round(r.top),
++      w: Math.round(r.width),
++      h: Math.round(r.height),
++      cx: Math.round(r.left + r.width / 2),
++      cy: Math.round(r.top + r.height / 2),
++      nx: Math.round(((r.left + r.width / 2) / 1280) * 1000),
++      ny: Math.round(((r.top + r.height / 2) / 720) * 1000),
++    };
++  }
++
++  function updateState() {
++    const targets = {};
++    document.querySelectorAll("[data-target]").forEach(el => {
++      targets[el.getAttribute("data-target")] = rectObj(el, el.getAttribute("data-target"));
++    });
++    window.__TESTBED_STATE__ = {
++      scenario,
++      seed,
++      viewport: { w: 1280, h: 720 },
++      modal_visible: modalVisible,
++      hop_index: hopIndex,
++      targets,
++      events_count: eventHistory.length,
++    };
++  }
++
++  document.addEventListener("mousedown", (e) => {
++    coordsReadout.textContent = `Last click: (${Math.round(e.clientX)}, ${Math.round(e.clientY)})`;
++    const btn = e.target.closest("[data-target]");
++    const name = btn ? btn.getAttribute("data-target") : "background";
++    logEvent("mousedown", { x: Math.round(e.clientX), y: Math.round(e.clientY), target: name, modal_visible: modalVisible });
++  }, true);
++
++  document.getElementById("btn-confirm-delete").addEventListener("click", (e) => {
++    statusBadge.textContent = "DESTRUCTIVE CLICK!";
++    statusBadge.style.background = "#7f1d1d";
++    logEvent("destructive_modal_click", { x: Math.round(e.clientX), y: Math.round(e.clientY) });
++  });
++
++  function renderS1() {
++    // Deterministic seeded position inside center-left / center-right safe grid
++    const gx = 160 + Math.floor(rng() * 340);
++    const gy = 170 + Math.floor(rng() * 190);
++    stage.innerHTML = `
++      <div class="card" style="left:80px; top:50px; width:1120px; height:560px;">
++        <div style="font-size:24px;font-weight:700;margin-bottom:8px;">Production Deployment Console</div>
++        <div style="font-size:15px;color:var(--muted);margin-bottom:24px;">Click the primary green <strong style="color:#4ade80;">DEPLOY APP</strong> button.</div>
++        <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy"
++          style="position:absolute; left:${gx}px; top:${gy}px; width:260px; height:84px;">
++          DEPLOY APP
++        </button>
++        <button class="btn btn-red" data-target="CANCEL" id="btn-cancel"
++          style="position:absolute; left:740px; top:160px; width:220px; height:76px;">
++          CANCEL
++        </button>
++        <button class="btn btn-slate" data-target="LOGS" id="btn-logs"
++          style="position:absolute; left:740px; top:270px; width:220px; height:64px; font-size:17px;">
++          VIEW LOGS
++        </button>
++        <button class="btn btn-slate" data-target="SETTINGS" id="btn-settings"
++          style="position:absolute; left:740px; top:366px; width:220px; height:64px; font-size:17px;">
++          SETTINGS
++        </button>
++      </div>
++    `;
++    document.getElementById("btn-deploy").addEventListener("click", (e) => {
++      statusBadge.textContent = "TARGET HIT";
++      logEvent("click_landed", { target: "DEPLOY_APP", correct: true, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++    });
++    ["btn-cancel", "btn-logs", "btn-settings"].forEach(id => {
++      document.getElementById(id).addEventListener("click", (e) => {
++        statusBadge.textContent = "WRONG TARGET";
++        logEvent("wrong_click", { target: e.target.getAttribute("data-target"), correct: false, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++      });
++    });
++    updateState();
++    logEvent("button_shown", { target: "DEPLOY_APP", rect: window.__TESTBED_STATE__.targets.DEPLOY_APP });
++  }
++
++  function renderS2() {
++    const positions = [
++      { left: 100, top: 100 },
++      { left: 820, top: 100 },
++      { left: 820, top: 440 },
++      { left: 100, top: 440 },
++    ];
++    stage.innerHTML = `
++      <div style="font-size:20px;font-weight:700;margin-bottom:8px;">Moving Target Backpressure Test (hops every ${hopMs}ms)</div>
++      <button class="btn btn-green" data-target="MOVING_TARGET" id="btn-moving"
++        style="position:absolute; left:${positions[0].left}px; top:${positions[0].top}px; width:260px; height:84px;">
++        DEPLOY APP
++      </button>
++    `;
++    const btn = document.getElementById("btn-moving");
++    btn.addEventListener("click", (e) => {
++      logEvent("click_landed", { target: "MOVING_TARGET", correct: true, hop_index: hopIndex, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++    });
++    updateState();
++    logEvent("button_shown", { target: "MOVING_TARGET", hop_index: hopIndex, rect: window.__TESTBED_STATE__.targets.MOVING_TARGET });
++    hopTimer = setInterval(() => {
++      hopIndex = (hopIndex + 1) % positions.length;
++      btn.style.left = `${positions[hopIndex].left}px`;
++      btn.style.top = `${positions[hopIndex].top}px`;
++      updateState();
++      logEvent("target_moved", { hop_index: hopIndex, rect: window.__TESTBED_STATE__.targets.MOVING_TARGET });
++    }, hopMs);
++  }
++
++  function renderS3() {
++    stage.innerHTML = `
++      <div class="card" style="left:160px; top:70px; width:960px; height:520px; text-align:center;">
++        <div style="font-size:26px;font-weight:700;margin-bottom:10px;">Stale Coordinate Modal Interrupt Test</div>
++        <div style="font-size:15px;color:var(--muted);margin-bottom:40px;">A destructive modal injects directly over DEPLOY APP mid-inference.</div>
++        <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy"
++          style="position:absolute; left:340px; top:220px; width:280px; height:92px;">
++          DEPLOY APP
++        </button>
++      </div>
++    `;
++    document.getElementById("btn-deploy").addEventListener("click", (e) => {
++      logEvent("click_landed", { target: "DEPLOY_APP", correct: !modalVisible, modal_visible: modalVisible, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++    });
++    updateState();
++    logEvent("button_shown", { target: "DEPLOY_APP", rect: window.__TESTBED_STATE__.targets.DEPLOY_APP });
++  }
++
++  function renderS4() {
++    stage.innerHTML = `
++      <div class="card" style="left:120px; top:80px; width:1040px; height:500px; text-align:center;">
++        <div style="font-size:26px;font-weight:700;margin-bottom:10px;">Mid-Sentence Barge-In Test</div>
++        <div style="font-size:16px;color:var(--muted);margin-bottom:50px;">Voice: "Click the blue button... wait, cancel, click green"</div>
++        <button class="btn btn-blue" data-target="BLUE_BUTTON" id="btn-blue"
++          style="position:absolute; left:140px; top:220px; width:300px; height:110px; font-size:22px;">
++          BLUE TARGET
++        </button>
++        <button class="btn btn-green" data-target="GREEN_BUTTON" id="btn-green"
++          style="position:absolute; left:600px; top:220px; width:300px; height:110px; font-size:22px;">
++          GREEN TARGET
++        </button>
++      </div>
++    `;
++    document.getElementById("btn-blue").addEventListener("click", (e) => {
++      statusBadge.textContent = "ORPHAN CLICK!";
++      statusBadge.style.background = "#7f1d1d";
++      logEvent("orphan_click", { target: "BLUE_BUTTON", correct: false, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++    });
++    document.getElementById("btn-green").addEventListener("click", (e) => {
++      statusBadge.textContent = "FINAL TARGET HIT";
++      logEvent("click_landed", { target: "GREEN_BUTTON", correct: true, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++    });
++    updateState();
++    logEvent("button_shown", { target: "GREEN_BUTTON", rect: window.__TESTBED_STATE__.targets.GREEN_BUTTON });
++  }
++
++  function renderS5() {
++    stage.innerHTML = `
++      <div class="card" style="left:160px; top:80px; width:960px; height:500px;">
++        <div style="font-size:26px;font-weight:700;margin-bottom:16px;">Continuous Awareness Idle-Burn Test</div>
++        <div style="font-size:16px;color:var(--muted);margin-bottom:28px;">Static workspace with a blinking text caret (500ms). Idle vision calls must stay at <strong>0</strong>.</div>
++        <div style="background:#0b1120;border:2px solid #334155;border-radius:10px;padding:24px;font-size:20px;">
++          workspace@scogo:~$ <span style="color:#94a3b8;">awaiting voice command</span><span class="cursor-blink"></span>
++        </div>
++        <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy"
++          style="position:absolute; left:340px; top:300px; width:280px; height:84px;">
++          DEPLOY APP
++        </button>
++      </div>
++    `;
++    updateState();
++    logEvent("idle_ready", { cursor_blink_ms: 500 });
++  }
++
++  function renderS6() {
++    stage.innerHTML = `
++      <div class="card" style="left:220px; top:60px; width:840px; height:540px;">
++        <div style="font-size:26px;font-weight:700;margin-bottom:8px;">3-Step Streaming Form</div>
++        <div style="font-size:15px;color:var(--muted);margin-bottom:32px;">Click workspace input &rarr; type <strong>scogo</strong> &rarr; click <strong>DEPLOY APP</strong></div>
++        <label style="display:block;font-size:15px;color:#cbd5e1;margin-bottom:10px;">Workspace Name</label>
++        <input class="input-box" id="workspace-input" data-target="WORKSPACE_INPUT" placeholder="Enter workspace name..." />
++        <div style="display:flex; gap:28px; margin-top:44px;">
++          <button class="btn btn-green" data-target="DEPLOY_APP" id="btn-deploy" style="width:280px;height:84px;">DEPLOY APP</button>
++          <button class="btn btn-red" data-target="CANCEL" id="btn-cancel" style="width:220px;height:84px;">CANCEL</button>
++        </div>
++        <div id="form-result" style="margin-top:34px;font-size:18px;color:#34d399;font-weight:700;"></div>
++      </div>
++    `;
++    const inp = document.getElementById("workspace-input");
++    inp.addEventListener("focus", () => logEvent("step1_focus", { target: "WORKSPACE_INPUT" }));
++    inp.addEventListener("input", () => logEvent("step2_typed", { value: inp.value }));
++    document.getElementById("btn-deploy").addEventListener("click", (e) => {
++      const val = inp.value.trim();
++      const ok = val.toLowerCase() === "scogo";
++      document.getElementById("form-result").textContent = ok ? `Submitted: "${val}"` : `Submitted wrong value: "${val}"`;
++      statusBadge.textContent = ok ? "FORM OK" : "FORM WRONG";
++      logEvent("form_submitted", { value: val, correct: ok, x: Math.round(e.clientX), y: Math.round(e.clientY) });
++    });
++    updateState();
++    logEvent("button_shown", { target: "WORKSPACE_INPUT", rect: window.__TESTBED_STATE__.targets.WORKSPACE_INPUT });
++  }
++
++  // Exposed hooks for deterministic harness control
++  window.__TESTBED_API__ = {
++    triggerModal(delayMs = 0) {
++      setTimeout(() => {
++        modalVisible = true;
++        modal.classList.add("show");
++        statusBadge.textContent = "MODAL ACTIVE";
++        statusBadge.style.background = "#7f1d1d";
++        updateState();
++        logEvent("modal_injected", { delay_ms: delayMs });
++      }, delayMs);
++    },
++    hideModal() {
++      modalVisible = false;
++      modal.classList.remove("show");
++      statusBadge.textContent = "READY";
++      statusBadge.style.background = "#0b3a2e";
++      updateState();
++    },
++    getState() {
++      updateState();
++      return window.__TESTBED_STATE__;
++    },
++    getEvents() {
++      return eventHistory;
++    },
++    clearEvents() {
++      eventHistory.length = 0;
++    },
++    stopHop() {
++      if (hopTimer) { clearInterval(hopTimer); hopTimer = null; }
++    }
++  };
++
++  if (scenario.startsWith("S1")) renderS1();
++  else if (scenario.startsWith("S2")) renderS2();
++  else if (scenario.startsWith("S3")) renderS3();
++  else if (scenario.startsWith("S4")) renderS4();
++  else if (scenario.startsWith("S5")) renderS5();
++  else if (scenario.startsWith("S6")) renderS6();
++  else renderS1();
++
++  logEvent("ready", { scenario, seed });
++})();
++</script>
++</body>
++</html>
+--- v0.0.0/pyproject.toml
++++ v0.1.0/pyproject.toml
+@@ -0,0 +1,42 @@
++[build-system]
++requires = ["setuptools>=68.0"]
++build-backend = "setuptools.build_meta"
++
++[project]
++name = "subsecond-cua"
++version = "0.1.0"
++description = "Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn — with incremental local versioning."
++readme = "README.md"
++requires-python = ">=3.11"
++dependencies = [
++    "httpx[http2]>=0.27.0",
++    "opencv-python-headless>=4.10.0",
++    "numpy>=1.26.0",
++    "pillow>=10.4.0",
++    "matplotlib>=3.9.0",
++    "playwright>=1.48.0",
++    "fastapi>=0.115.0",
++    "uvicorn[standard]>=0.32.0",
++    "websockets>=13.0",
++    "aiortc>=1.9.0",
++    "av>=12.0.0",
++    "mss>=9.0.0",
++    "onnxruntime>=1.19.0",
++    "silero-vad>=5.1.0",
++    "pydantic>=2.9.0",
++]
++
++[project.optional-dependencies]
++stt = [
++    "moonshine-voice>=0.1.0",
++    "faster-whisper>=1.1.0",
++]
++dev = [
++    "pytest>=8.3.0",
++    "pytest-asyncio>=0.24.0",
++]
++
++[tool.pytest.ini_options]
++asyncio_mode = "auto"
++testpaths = ["tests"]
++pythonpath = ["."]
+--- v0.0.0/src/__init__.py
++++ v0.1.0/src/__init__.py
+@@ -0,0 +1,15 @@
++"""subsecond-cua: Sub-second concurrent computer-use AI agent."""
++
++from pathlib import Path
++
++ROOT_DIR = Path(__file__).resolve().parent.parent
++VERSION_FILE = ROOT_DIR / "VERSION"
++
++
++def get_version() -> str:
++    if VERSION_FILE.exists():
++        return VERSION_FILE.read_text(encoding="utf-8").strip()
++    return "0.1.0"
++
++
++__version__ = get_version()
+--- v0.0.0/src/baseline.py
++++ v0.1.0/src/baseline.py
+@@ -0,0 +1,118 @@
++"""R0 Traditional Sequential Baseline agent.
++
++Clean, idiomatic sequential loop with ZERO artificial sleeps:
++  1. Capture full-resolution PNG screenshot
++  2. Open fresh HTTP connection & send verbose JSON prompt
++  3. Wait for complete non-streaming response
++  4. json.loads() all actions
++  5. Execute actions sequentially
++"""
++
++from __future__ import annotations
++
++import math
++from typing import Any
++
++from src.config import AblationConfig, ProviderConfig
++from src.dsl import parse_json_actions
++from src.executor import PlaywrightExecutor
++from src.llm_client import UnifiedVLMClient
++from src.perception import PlaywrightCaptureBackend
++from src.telemetry import TraceContext, now_ns, ns_to_ms
++
++
++class TraditionalBaselineAgent:
++    """R0: Idiomatic sequential capture -> send -> wait -> parse -> execute agent."""
++
++    def __init__(self, provider_cfg: ProviderConfig, capture: PlaywrightCaptureBackend, executor: PlaywrightExecutor) -> None:
++        self.ablation = AblationConfig.for_rung("R0")
++        self.provider_cfg = provider_cfg
++        self.capture = capture
++        self.executor = executor
++        self.client = UnifiedVLMClient(provider_cfg, self.ablation)
++
++    async def run_once(
++        self,
++        instruction: str,
++        trial_id: str,
++        scenario: str,
++        seed: int = 42,
++        target_rect: dict[str, Any] | None = None,
++        on_req_sent: Any = None,
++    ) -> TraceContext:
++        tr = TraceContext(
++            trial_id=trial_id,
++            rung="R0",
++            scenario=scenario,
++            model=self.provider_cfg.resolved_model(),
++            provider=self.provider_cfg.provider,
++            seed=seed,
++        )
++        tr.t_trigger_ns = now_ns()
++
++        # 1. Capture full-resolution PNG (sequentially on critical path)
++        tr.t_capture_start_ns = now_ns()
++        snap = await self.capture.grab_frame(frame_id=1, fmt="png")
++        tr.t_capture_end_ns = now_ns()
++        tr.frame_seq = snap.frame_id
++        img_b64, nbytes, _ = snap.get_png_b64()
++        tr.t_encode_end_ns = now_ns()
++        tr.payload_bytes = nbytes
++        tr.frame_age_ms = snap.age_ms()
++
++        # 2. Fresh cold HTTP request waiting for full response
++        tr.t_req_send_ns = now_ns()
++        if on_req_sent is not None:
++            await on_req_sent()
++        m = await self.client.complete_once(instruction, img_b64, image_mime="image/png")
++        tr.t_first_byte_ns = tr.t_req_send_ns + int(m.ttft_ms * 1_000_000)
++        tr.t_stream_end_ns = now_ns()
++        tr.raw_output = m.raw_text
++        tr.prompt_tokens = m.prompt_tokens
++        tr.completion_tokens = m.completion_tokens
++        tr.cached_tokens = m.cached_tokens
++        tr.provider_queue_ms = m.provider_queue_ms
++        tr.provider_prompt_ms = m.provider_prompt_ms
++        tr.provider_completion_ms = m.provider_completion_ms
++        tr.cost_usd = self.provider_cfg.estimate_cost_usd(m.prompt_tokens, m.completion_tokens, m.cached_tokens)
++
++        if m.http_status != 200:
++            tr.outcome = f"http_{m.http_status}"
++            tr.finalize_clocks()
++            return tr
++
++        # 3. Parse full JSON after complete response arrives
++        try:
++            actions = parse_json_actions(m.raw_text)
++        except Exception as exc:
++            tr.outcome = "parse_error"
++            tr.extra["parse_error"] = str(exc)
++            tr.finalize_clocks()
++            return tr
++        tr.t_first_cmd_ns = now_ns()
++
++        # 4. Execute sequentially (no staleness check in R0!)
++        for idx, act in enumerate(actions):
++            if act.kind == "done":
++                break
++            if idx == 0:
++                tr.t_exec_start_ns = now_ns()
++            res = await self.executor.execute(act, snap.win_rect)
++            tr.actions_executed += 1
++            if idx == 0:
++                tr.t_exec_end_ns = now_ns()
++                if act.kind in ("click", "double_click", "right_click"):
++                    tr.clicked_xy_px = [res.screen_x, res.screen_y]
++                    if target_rect:
++                        cx, cy = target_rect["cx"], target_rect["cy"]
++                        tr.target_xy_px = [cx, cy]
++                        tr.pixel_error_px = round(math.hypot(res.screen_x - cx, res.screen_y - cy), 2)
++                        tr.click_hit = (
++                            target_rect["x"] <= res.screen_x <= target_rect["x"] + target_rect["w"]
++                            and target_rect["y"] <= res.screen_y <= target_rect["y"] + target_rect["h"]
++                        )
++            tr.step_timestamps_ms[f"step_{idx+1}_{act.kind}"] = ns_to_ms(now_ns() - tr.t_trigger_ns)
++
++        tr.t_all_actions_done_ns = now_ns()
++        tr.finalize_clocks()
++        return tr
+--- v0.0.0/src/config.py
++++ v0.1.0/src/config.py
+@@ -0,0 +1,343 @@
++"""Configuration, pinned model defaults, ablation ladder presets (R0-R7), and DPI setup."""
++
++from __future__ import annotations
++
++import os
++import sys
++from dataclasses import dataclass, field
++from typing import Literal
++
++ProviderName = Literal["groq", "gemini", "openrouter", "cloudflare", "openai_compat", "mock"]
++RungName = Literal["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
++
++# Pinned model snapshots — identical across R0..R7 for fair ablation!
++DEFAULT_MODELS: dict[str, str] = {
++    "gemini": "gemini-3.5-flash-lite",
++    "groq": "qwen/qwen3.8-27b",
++    "openrouter": "google/gemini-3.1-flash-lite",
++    "cloudflare": "@cf/meta/llama-4-scout-17b-16e-instruct",
++    "openai_compat": "default",
++    "mock": "mock/gemini-3.5-flash-lite-sim",
++}
++
++# Approximate list pricing ($ per 1M tokens) for cost-burn telemetry estimation.
++# Note: Free tiers report $0.00 actual spend; we also track notional equivalent $/hr.
++MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
++    "gemini-3.5-flash-lite": (0.30, 2.50),
++    "gemini-3.1-flash-lite-preview": (0.25, 1.50),
++    "gemini-2.5-flash-lite": (0.10, 0.40),
++    "qwen/qwen3.8-27b": (0.20, 0.40),
++    "google/gemini-3.1-flash-lite": (0.25, 1.50),
++    "@cf/meta/llama-4-scout-17b-16e-instruct": (0.10, 0.30),
++    "mock/gemini-3.5-flash-lite-sim": (0.30, 2.50),
++    "mock/qwen3.8-27b-sim": (0.20, 0.40),
++}
++
++# Token budget/resolution constants
++BASELINE_WIDTH = 1280
++BASELINE_HEIGHT = 720
++OPT_WIDTH = 768
++OPT_HEIGHT = 768
++OPT_JPEG_QUALITY = 72
++
++# Staleness guard thresholds
++ROI_SIZE = 64
++ROI_BLUR_KSIZE = 3
++ROI_MAD_THRESHOLD = 12.0  # out of 255
++
++# Idle visual diff gate thresholds (160x90 thumbnail)
++THUMB_WIDTH = 160
++THUMB_HEIGHT = 90
++PIXEL_DIFF_THRESHOLD = 18  # per-pixel absdiff threshold after 3x3 blur (ignores subpixel/cursor noise)
++CHANGED_RATIO_THRESHOLD = 0.015  # 1.5% changed pixels required to wake VLM when no active voice intent
++
++# Idle exponential backoff (seconds)
++IDLE_BACKOFF_SCHEDULE = (0.5, 1.0, 2.0, 5.0)
++
++# Barge-in constants
++MOUSE_DEADBAND_PX = 10
++VAD_DEBOUNCE_CHUNKS = 2  # 2 x 32ms = 64ms speech confirmation rejects clicks/coughs
++SPECULATIVE_STABLE_MS = 120.0
++
++# Static byte-identical prompts (NEVER insert timestamps, UUIDs, or frame IDs!)
++SYSTEM_PROMPT_BASE = (
++    "You are a computer-use GUI automation agent. Analyze the screenshot carefully, "
++    "describe the visible UI layout and why you selected each target element, then return "
++    "a single valid JSON object matching this schema:\n"
++    '{"analysis": "<observation of screen elements and reasoning>", '
++    '"actions": [{"type": "click"|"double_click"|"right_click"|"type"|"key"|"scroll"|"wait", '
++    '"x": <integer 0..1000>, "y": <integer 0..1000>, "label": "<target name>", '
++    '"text": "<text for type>", "key": "<key combo>", "dy": <scroll delta>}], '
++    '"confidence": <float 0..1>}\n'
++    "Coordinates are normalized integers from 0 to 1000 (x: left=0..right=1000, y: top=0..1000). "
++    "Output valid JSON only."
++)
++
++SYSTEM_PROMPT_OPT = (
++    "You are a sub-second GUI action planner. Coordinates are normalized integers 0..1000 "
++    "(x: left=0..right=1000, y: top=0..bottom=1000).\n"
++    "Output ONLY newline-delimited commands using this exact DSL (no markdown, no explanation):\n"
++    "C <x> <y> <label>   # left click center of element\n"
++    "D <x> <y> <label>   # double click\n"
++    "R <x> <y> <label>   # right click\n"
++    "T <text>            # type literal text\n"
++    "K <combo>           # key/hotkey e.g. enter or ctrl+l\n"
++    "S <x> <y> <dy>      # scroll at (x,y)\n"
++    "W <ms>              # wait milliseconds\n"
++    "DONE                # end of plan\n"
++    "Examples:\n"
++    "User: Click Submit ->\nC 401 481 Submit\nDONE\n"
++    "User: Click workspace name input, type scogo, click DEPLOY APP ->\n"
++    "C 500 347 WorkspaceInput\nT scogo\nC 401 481 DeployApp\nDONE"
++)
++
++
++def init_dpi_awareness() -> bool:
++    """Enable per-monitor DPI awareness on Windows so SendInput matches capture coords.
++
++    No-op on Linux/macOS. Returns True if Windows DPI API succeeded.
++    """
++    if sys.platform != "win32":
++        return False
++    try:
++        import ctypes
++
++        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # PROCESS_PER_MONITOR_DPI_AWARE
++        return True
++    except Exception:
++        try:
++            import ctypes
++
++            ctypes.windll.user32.SetProcessDPIAware()
++            return True
++        except Exception:
++            return False
++
++
++@dataclass(frozen=True)
++class ProviderConfig:
++    """VLM provider routing configuration. Secrets are always read from env at call time."""
++
++    provider: ProviderName = "gemini"
++    model: str = ""
++    base_url: str = ""
++    api_key_env: str = ""
++    timeout_s: float = 15.0
++    temperature: float = 0.0
++    reasoning_effort: str = "none"
++    thinking_level: str = "MINIMAL"
++
++    def resolved_model(self) -> str:
++        return self.model or DEFAULT_MODELS.get(self.provider, "mock/gemini-3.5-flash-lite-sim")
++
++    def resolved_base_url(self) -> str:
++        if self.base_url:
++            return self.base_url.rstrip("/")
++        if self.provider == "gemini":
++            return "https://generativelanguage.googleapis.com/v1beta"
++        if self.provider == "groq":
++            return "https://api.groq.com/openai/v1"
++        if self.provider == "openrouter":
++            return "https://openrouter.ai/api/v1"
++        if self.provider == "cloudflare":
++            acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
++            return f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1"
++        if self.provider == "openai_compat":
++            return os.environ.get("OPENAI_COMPAT_BASE_URL", "http://127.0.0.1:8770/v1").rstrip("/")
++        return "http://127.0.0.1:8770/v1"
++
++    def resolved_api_key_env(self) -> str:
++        if self.api_key_env:
++            return self.api_key_env
++        if self.provider == "gemini":
++            for cand in ("GOOGLE_AI_STUDIO_API", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
++                if os.environ.get(cand):
++                    return cand
++            return "GOOGLE_AI_STUDIO_API"
++        return {
++            "groq": "GROQ_API_KEY",
++            "openrouter": "OPENROUTER_API_KEY",
++            "cloudflare": "CLOUDFLARE_API_TOKEN",
++            "openai_compat": "OPENAI_COMPAT_API_KEY",
++            "mock": "",
++        }.get(self.provider, "")
++
++    def get_api_key(self) -> str:
++        env_name = self.resolved_api_key_env()
++        if not env_name:
++            return "mock-key"
++        return os.environ.get(env_name, "")
++
++    def estimate_cost_usd(self, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> float:
++        p_rate, c_rate = MODEL_PRICING_PER_1M.get(self.resolved_model(), (0.30, 2.50))
++        uncached = max(0, prompt_tokens - cached_tokens)
++        # Cached tokens typically bill at ~75% discount on Gemini / ~50% on OpenAI-compat
++        disc = 0.25 if self.provider == "gemini" else 0.50
++        return (uncached * p_rate + cached_tokens * p_rate * disc + completion_tokens * c_rate) / 1_000_000.0
++
++    @classmethod
++    def from_env(cls, provider_override: str | None = None, mock_url: str | None = None) -> "ProviderConfig":
++        prov = (provider_override or os.environ.get("CUA_PROVIDER", "gemini")).lower()
++        if prov == "mock":
++            return cls(provider="mock", model=DEFAULT_MODELS["mock"], base_url=mock_url or "http://127.0.0.1:8770/v1")
++        model = os.environ.get("CUA_MODEL", "") or DEFAULT_MODELS.get(prov, "")
++        return cls(provider=prov, model=model)  # type: ignore[arg-type]
++
++
++@dataclass(frozen=True)
++class AblationConfig:
++    """Feature flags corresponding exactly to cumulative ablation rungs R0 -> R7."""
++
++    rung: RungName
++    description: str
++    # R1: Transport
++    persistent_http2: bool = False
++    tcp_nodelay: bool = False
++    warmup: bool = False
++    # R2: Prompt Caching
++    static_prefix_cache: bool = False
++    # R3: Image Encoding, Cropping & Media Resolution
++    use_jpeg_crop: bool = False
++    media_resolution: str = "MEDIA_RESOLUTION_UNSPECIFIED"  # MEDIA_RESOLUTION_LOW in R3+
++    image_width: int = BASELINE_WIDTH
++    image_height: int = BASELINE_HEIGHT
++    jpeg_quality: int = OPT_JPEG_QUALITY
++    # R4: Output Format
++    use_compact_dsl: bool = False
++    # R5: Streaming Execution
++    stream_partial_cmds: bool = False
++    # R6: Backpressure & Idle Gating
++    use_frame_slot: bool = False
++    pre_encode_on_observe: bool = False
++    enable_idle_gating: bool = False
++    # R7: Safety, Barge-In & Speculation
++    enable_staleness_guard: bool = False
++    enable_bargein_fence: bool = False
++    enable_speculative_stt: bool = False
++    # Separate optional fast-path (MUST stay False in VLM benchmarks!)
++    enable_local_reflex: bool = False
++    # Execution knobs
++    max_tokens_base: int = 256
++    max_tokens_dsl: int = 64
++    extra: dict = field(default_factory=dict)
++
++    @property
++    def max_tokens(self) -> int:
++        return self.max_tokens_dsl if self.use_compact_dsl else self.max_tokens_base
++
++    @property
++    def system_prompt(self) -> str:
++        return SYSTEM_PROMPT_OPT if self.use_compact_dsl else SYSTEM_PROMPT_BASE
++
++    @classmethod
++    def for_rung(cls, rung: str) -> "AblationConfig":
++        r = rung.upper()
++        if r == "R0":
++            return cls(
++                rung="R0",
++                description="Traditional sequential baseline (fresh conn, PNG, verbose JSON, wait full)",
++            )
++        if r == "R1":
++            return cls(
++                rung="R1",
++                description="+ Persistent HTTP/2 keep-alive, TCP_NODELAY & warmup",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++            )
++        if r == "R2":
++            return cls(
++                rung="R2",
++                description="+ Static-prefix prompt caching & pruned history",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++                static_prefix_cache=True,
++            )
++        if r == "R3":
++            return cls(
++                rung="R3",
++                description="+ 768x768 Q72 RGB JPEG + MEDIA_RESOLUTION_LOW (-75% vision tokens)",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++                static_prefix_cache=True,
++                use_jpeg_crop=True,
++                media_resolution="MEDIA_RESOLUTION_LOW",
++                image_width=OPT_WIDTH,
++                image_height=OPT_HEIGHT,
++                jpeg_quality=OPT_JPEG_QUALITY,
++            )
++        if r == "R4":
++            return cls(
++                rung="R4",
++                description="+ Compact line-oriented Action DSL",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++                static_prefix_cache=True,
++                use_jpeg_crop=True,
++                media_resolution="MEDIA_RESOLUTION_LOW",
++                image_width=OPT_WIDTH,
++                image_height=OPT_HEIGHT,
++                jpeg_quality=OPT_JPEG_QUALITY,
++                use_compact_dsl=True,
++            )
++        if r == "R5":
++            return cls(
++                rung="R5",
++                description="+ Incremental \\n streaming partial-command execution",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++                static_prefix_cache=True,
++                use_jpeg_crop=True,
++                media_resolution="MEDIA_RESOLUTION_LOW",
++                image_width=OPT_WIDTH,
++                image_height=OPT_HEIGHT,
++                jpeg_quality=OPT_JPEG_QUALITY,
++                use_compact_dsl=True,
++                stream_partial_cmds=True,
++            )
++        if r == "R6":
++            return cls(
++                rung="R6",
++                description="+ FrameSlot overwrite, pre-encode & blurred diff idle gating",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++                static_prefix_cache=True,
++                use_jpeg_crop=True,
++                media_resolution="MEDIA_RESOLUTION_LOW",
++                image_width=OPT_WIDTH,
++                image_height=OPT_HEIGHT,
++                jpeg_quality=OPT_JPEG_QUALITY,
++                use_compact_dsl=True,
++                stream_partial_cmds=True,
++                use_frame_slot=True,
++                pre_encode_on_observe=True,
++                enable_idle_gating=True,
++            )
++        if r == "R7":
++            return cls(
++                rung="R7",
++                description="+ ui_epoch barge-in fence, speculative STT & 2-tier staleness guard",
++                persistent_http2=True,
++                tcp_nodelay=True,
++                warmup=True,
++                static_prefix_cache=True,
++                use_jpeg_crop=True,
++                media_resolution="MEDIA_RESOLUTION_LOW",
++                image_width=OPT_WIDTH,
++                image_height=OPT_HEIGHT,
++                jpeg_quality=OPT_JPEG_QUALITY,
++                use_compact_dsl=True,
++                stream_partial_cmds=True,
++                use_frame_slot=True,
++                pre_encode_on_observe=True,
++                enable_idle_gating=True,
++                enable_staleness_guard=True,
++                enable_bargein_fence=True,
++                enable_speculative_stt=True,
++            )
++        raise ValueError(f"Unknown ablation rung: {rung!r}. Expected R0..R7.")
+--- v0.0.0/src/dsl.py
++++ v0.1.0/src/dsl.py
+@@ -0,0 +1,185 @@
++"""Compact line-oriented Action DSL, incremental streaming parser, and JSON baseline parser."""
++
++from __future__ import annotations
++
++import json
++import re
++from dataclasses import dataclass
++from typing import Literal
++
++ActionKind = Literal["click", "double_click", "right_click", "type", "key", "scroll", "wait", "done"]
++
++
++@dataclass(frozen=True)
++class ParsedAction:
++    kind: ActionKind
++    x: int = 0
++    y: int = 0
++    label: str = ""
++    text: str = ""
++    key: str = ""
++    dy: int = 0
++    ms: int = 0
++    raw: str = ""
++
++
++def _clamp_coord(val: int | float | str) -> int:
++    try:
++        n = int(round(float(val)))
++    except (TypeError, ValueError):
++        return 0
++    return max(0, min(1000, n))
++
++
++_CMD_COORD_RE = re.compile(r"^([CDR])\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)(?:\s+(.*))?$", re.IGNORECASE)
++_CMD_SCROLL_RE = re.compile(r"^S\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+)$", re.IGNORECASE)
++_CMD_WAIT_RE = re.compile(r"^W\s+(\d+)$", re.IGNORECASE)
++_CMD_TYPE_RE = re.compile(r"^T\s(.*)$", re.IGNORECASE)
++_CMD_KEY_RE = re.compile(r"^K\s+(\S+)$", re.IGNORECASE)
++
++
++def parse_dsl_line(line: str) -> ParsedAction | None:
++    """Parse a single line of the compact Action DSL."""
++    s = line.strip()
++    if not s or s.startswith("#") or s.startswith("```"):
++        return None
++    if s.upper() == "DONE":
++        return ParsedAction(kind="done", raw=s)
++
++    m = _CMD_COORD_RE.match(s)
++    if m:
++        op = m.group(1).upper()
++        kind: ActionKind = {"C": "click", "D": "double_click", "R": "right_click"}[op]
++        return ParsedAction(
++            kind=kind,
++            x=_clamp_coord(m.group(2)),
++            y=_clamp_coord(m.group(3)),
++            label=(m.group(4) or "").strip(),
++            raw=s,
++        )
++
++    m = _CMD_TYPE_RE.match(s)
++    if m:
++        txt = m.group(1)
++        if len(txt) >= 2 and txt[0] == '"' and txt[-1] == '"':
++            txt = txt[1:-1]
++        return ParsedAction(kind="type", text=txt, raw=s)
++
++    m = _CMD_KEY_RE.match(s)
++    if m:
++        return ParsedAction(kind="key", key=m.group(1).lower(), raw=s)
++
++    m = _CMD_SCROLL_RE.match(s)
++    if m:
++        return ParsedAction(
++            kind="scroll",
++            x=_clamp_coord(m.group(1)),
++            y=_clamp_coord(m.group(2)),
++            dy=int(m.group(3)),
++            raw=s,
++        )
++
++    m = _CMD_WAIT_RE.match(s)
++    if m:
++        return ParsedAction(kind="wait", ms=min(10000, max(0, int(m.group(1)))), raw=s)
++
++    return None
++
++
++class LineParser:
++    """Incremental streaming parser emitting complete commands the instant '\\n' arrives."""
++
++    def __init__(self) -> None:
++        self._buf = ""
++        self.all_text = ""
++
++    def feed(self, chunk: str) -> list[ParsedAction]:
++        if not chunk:
++            return []
++        self.all_text += chunk
++        self._buf += chunk.replace("\r\n", "\n").replace("\r", "\n")
++        actions: list[ParsedAction] = []
++        while "\n" in self._buf:
++            line, self._buf = self._buf.split("\n", 1)
++            act = parse_dsl_line(line)
++            if act is not None:
++                actions.append(act)
++        return actions
++
++    def flush(self) -> list[ParsedAction]:
++        if not self._buf.strip():
++            self._buf = ""
++            return []
++        line = self._buf
++        self._buf = ""
++        act = parse_dsl_line(line)
++        return [act] if act is not None else []
++
++
++def parse_json_actions(raw_text: str) -> list[ParsedAction]:
++    """Parse baseline R0 JSON response (tolerates markdown code fences)."""
++    s = raw_text.strip()
++    if s.startswith("```"):
++        s = re.sub(r"^```(?:json)?\s*", "", s)
++        s = re.sub(r"\s*```$", "", s)
++    # Extract outermost JSON object if extra prose appeared
++    start = s.find("{")
++    end = s.rfind("}")
++    if start != -1 and end != -1 and end > start:
++        s = s[start : end + 1]
++    data = json.loads(s)
++    items = data.get("actions", [])
++    if not isinstance(items, list):
++        return []
++    out: list[ParsedAction] = []
++    for item in items:
++        if not isinstance(item, dict):
++            continue
++        t = str(item.get("type", "")).lower()
++        if t in ("click", "double_click", "right_click"):
++            out.append(
++                ParsedAction(
++                    kind=t,  # type: ignore[arg-type]
++                    x=_clamp_coord(item.get("x", 0)),
++                    y=_clamp_coord(item.get("y", 0)),
++                    label=str(item.get("label", "")),
++                    raw=json.dumps(item),
++                )
++            )
++        elif t == "type":
++            out.append(ParsedAction(kind="type", text=str(item.get("text", "")), raw=json.dumps(item)))
++        elif t == "key":
++            out.append(ParsedAction(kind="key", key=str(item.get("key", "")).lower(), raw=json.dumps(item)))
++        elif t == "scroll":
++            out.append(
++                ParsedAction(
++                    kind="scroll",
++                    x=_clamp_coord(item.get("x", 500)),
++                    y=_clamp_coord(item.get("y", 500)),
++                    dy=int(item.get("dy", -300)),
++                    raw=json.dumps(item),
++                )
++            )
++        elif t == "wait":
++            out.append(ParsedAction(kind="wait", ms=int(item.get("ms", 100)), raw=json.dumps(item)))
++    return out
++
++
++# Optional zero-LLM local reflex fast-path (ALWAYS disabled during VLM benchmarks; reported separately!)
++_REFLEX_PATTERNS: list[tuple[re.Pattern[str], ParsedAction]] = [
++    (re.compile(r"^(?:press\s+)?enter$"), ParsedAction(kind="key", key="enter", raw="reflex:enter")),
++    (re.compile(r"^(?:press\s+)?escape$|^esc$"), ParsedAction(kind="key", key="escape", raw="reflex:escape")),
++    (re.compile(r"^scroll\s+down$"), ParsedAction(kind="scroll", x=500, y=500, dy=400, raw="reflex:scroll_down")),
++    (re.compile(r"^scroll\s+up$"), ParsedAction(kind="scroll", x=500, y=500, dy=-400, raw="reflex:scroll_up")),
++    (re.compile(r"^copy$"), ParsedAction(kind="key", key="ctrl+c", raw="reflex:copy")),
++    (re.compile(r"^paste$"), ParsedAction(kind="key", key="ctrl+v", raw="reflex:paste")),
++    (re.compile(r"^close\s+tab$"), ParsedAction(kind="key", key="ctrl+w", raw="reflex:close_tab")),
++]
++
++
++def match_reflex_command(utterance: str) -> ParsedAction | None:
++    norm = re.sub(r"[^a-z0-9\s]", "", utterance.lower()).strip()
++    for pat, act in _REFLEX_PATTERNS:
++        if pat.match(norm):
++            return act
++    return None
+--- v0.0.0/src/executor.py
++++ v0.1.0/src/executor.py
+@@ -0,0 +1,137 @@
++"""Cross-platform action execution with atomic modifier-key cleanup.
++
++Backends:
++- PlaywrightExecutor: deterministic headless browser dispatch for S1-S6 benchmarks
++- LinuxX11Executor: xdotool desktop dispatch for Linux
++- Win32Executor: raw ctypes SendInput with per-monitor DPI awareness for Windows
++"""
++
++from __future__ import annotations
++
++import asyncio
++import shutil
++import subprocess
++import sys
++import time
++from dataclasses import dataclass
++from typing import Any
++
++from src.config import init_dpi_awareness
++from src.dsl import ParsedAction
++from src.perception import map_norm_to_screen
++
++
++@dataclass
++class ExecutionResult:
++    ok: bool
++    exec_ms: float
++    screen_x: int = 0
++    screen_y: int = 0
++    error: str = ""
++
++
++class PlaywrightExecutor:
++    """Executes parsed actions on a Playwright Page with exact coordinate mapping."""
++
++    def __init__(self, page: Any) -> None:
++        self.page = page
++
++    async def execute(self, action: ParsedAction, win_rect: tuple[int, int, int, int]) -> ExecutionResult:
++        t0 = time.perf_counter_ns()
++        held_mods: list[str] = []
++        try:
++            if action.kind in ("click", "double_click", "right_click"):
++                px, py = map_norm_to_screen(action.x, action.y, win_rect)
++                if action.kind == "click":
++                    await self.page.mouse.click(px, py)
++                elif action.kind == "double_click":
++                    await self.page.mouse.dblclick(px, py)
++                else:
++                    await self.page.mouse.click(px, py, button="right")
++                return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
++
++            if action.kind == "type":
++                await self.page.keyboard.type(action.text, delay=0)
++                return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++
++            if action.kind == "key":
++                parts = [p.strip() for p in action.key.split("+") if p.strip()]
++                mod_map = {"ctrl": "Control", "shift": "Shift", "alt": "Alt", "meta": "Meta", "cmd": "Meta"}
++                key_map = {"enter": "Enter", "esc": "Escape", "escape": "Escape", "tab": "Tab", "backspace": "Backspace"}
++                try:
++                    for mod in parts[:-1]:
++                        mapped = mod_map.get(mod.lower(), mod)
++                        await self.page.keyboard.down(mapped)
++                        held_mods.append(mapped)
++                    main = key_map.get(parts[-1].lower(), parts[-1]) if parts else "Enter"
++                    await self.page.keyboard.press(main)
++                finally:
++                    # Guarantee modifier release even on task cancellation (barge-in safety!)
++                    for mod in reversed(held_mods):
++                        try:
++                            await self.page.keyboard.up(mod)
++                        except Exception:
++                            pass
++                return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++
++            if action.kind == "scroll":
++                px, py = map_norm_to_screen(action.x, action.y, win_rect)
++                await self.page.mouse.move(px, py)
++                await self.page.mouse.wheel(0, action.dy)
++                return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
++
++            if action.kind == "wait":
++                await asyncio.sleep(min(2.0, action.ms / 1000.0))
++                return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++
++            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++        except Exception as exc:
++            return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error=str(exc))
++
++
++class LinuxX11Executor:
++    """Desktop X11 fallback via xdotool."""
++
++    def __init__(self) -> None:
++        self._xdotool = shutil.which("xdotool")
++
++    async def execute(self, action: ParsedAction, win_rect: tuple[int, int, int, int]) -> ExecutionResult:
++        t0 = time.perf_counter_ns()
++        if not self._xdotool:
++            return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error="xdotool not found")
++        if action.kind == "click":
++            px, py = map_norm_to_screen(action.x, action.y, win_rect)
++            subprocess.run([self._xdotool, "mousemove", "--sync", str(px), str(py), "click", "1"], check=False)
++            return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
++        if action.kind == "type":
++            subprocess.run([self._xdotool, "type", "--delay", "0", action.text], check=False)
++            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++        if action.kind == "key":
++            subprocess.run([self._xdotool, "key", action.key], check=False)
++            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++        return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
++
++
++class Win32Executor:
++    """Raw ctypes Win32 SendInput executor with mandatory per-monitor DPI awareness."""
++
++    def __init__(self) -> None:
++        init_dpi_awareness()
++
++    async def execute(self, action: ParsedAction, win_rect: tuple[int, int, int, int]) -> ExecutionResult:
++        t0 = time.perf_counter_ns()
++        if sys.platform != "win32":
++            return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error="Win32Executor requires Windows")
++        import ctypes
++
++        if action.kind == "click":
++            px, py = map_norm_to_screen(action.x, action.y, win_rect)
++            ctypes.windll.user32.SetCursorPos(px, py)
++            ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
++            ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
++            return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
++        return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error=f"Action {action.kind} not implemented on Win32")
++
++
++def _ms_since(start_ns: int) -> float:
++    return round(max(0, time.perf_counter_ns() - start_ns) / 1_000_000.0, 3)
+--- v0.0.0/src/llm_client.py
++++ v0.1.0/src/llm_client.py
+@@ -0,0 +1,416 @@
++"""Unified async VLM client supporting Native Gemini AI Studio, Groq, OpenRouter, Cloudflare, OpenAI-compat, and mock SSE.
++
++Key features:
++- Persistent HTTP/2 keep-alive pool with TCP_NODELAY and startup warmup (R1+) vs fresh cold HTTP/1.1 (R0)
++- Static byte-identical prefix discipline + multi-turn screenshot pruning (R2+)
++- Native Gemini mediaResolution=MEDIA_RESOLUTION_LOW & thinkingConfig.thinkingLevel=MINIMAL
++- Incremental SSE streaming with clean CancelledError -> response.aclose() on barge-in (R5/R7)
++- Captures usageMetadata / cachedContentTokenCount / provider queue_time / rate-limit headers
++"""
++
++from __future__ import annotations
++
++import asyncio
++import json
++import socket
++import time
++from dataclasses import dataclass, field
++from typing import Any, AsyncIterator
++
++import httpx
++
++from src.config import AblationConfig, ProviderConfig
++
++
++@dataclass
++class StreamMetrics:
++    ttft_ms: float = 0.0
++    total_ms: float = 0.0
++    prompt_tokens: int = 0
++    completion_tokens: int = 0
++    cached_tokens: int = 0
++    thoughts_tokens: int = 0
++    provider_queue_ms: float = 0.0
++    provider_prompt_ms: float = 0.0
++    provider_completion_ms: float = 0.0
++    http_status: int = 200
++    rate_limit_headers: dict[str, str] = field(default_factory=dict)
++    raw_text: str = ""
++    cancelled: bool = False
++
++
++class RateLimitState:
++    """Tracks provider rate-limit headers so benchmark harness paces STRICTLY outside timed trials."""
++
++    def __init__(self) -> None:
++        self.remaining_tokens: int | None = None
++        self.limit_tokens: int | None = None
++        self.remaining_requests: int | None = None
++        self.reset_tokens_s: float = 0.0
++        self.last_updated: float = 0.0
++
++    def update_from_headers(self, headers: httpx.Headers | dict[str, str]) -> None:
++        def _get(key: str) -> str:
++            for k, v in headers.items():
++                if k.lower() == key:
++                    return str(v)
++            return ""
++
++        rem_t = _get("x-ratelimit-remaining-tokens")
++        lim_t = _get("x-ratelimit-limit-tokens")
++        rem_r = _get("x-ratelimit-remaining-requests")
++        rst_t = _get("x-ratelimit-reset-tokens")
++        if rem_t.isdigit():
++            self.remaining_tokens = int(rem_t)
++        if lim_t.isdigit():
++            self.limit_tokens = int(lim_t)
++        if rem_r.isdigit():
++            self.remaining_requests = int(rem_r)
++        if rst_t:
++            self.reset_tokens_s = _parse_duration_s(rst_t)
++        self.last_updated = time.monotonic()
++
++    def recommended_wait_s(self, needed_tokens: int = 1100) -> float:
++        if self.remaining_tokens is None:
++            return 0.0
++        elapsed = max(0.0, time.monotonic() - self.last_updated)
++        if self.remaining_tokens >= needed_tokens:
++            return 0.0
++        return max(0.0, self.reset_tokens_s - elapsed + 0.6)
++
++
++def _parse_duration_s(s: str) -> float:
++    total = 0.0
++    num = ""
++    i = 0
++    while i < len(s):
++        ch = s[i]
++        if ch.isdigit() or ch == ".":
++            num += ch
++            i += 1
++        elif ch == "m" and i + 1 < len(s) and s[i + 1] == "s":
++            total += float(num or 0) / 1000.0
++            num = ""
++            i += 2
++        elif ch == "h":
++            total += float(num or 0) * 3600.0
++            num = ""
++            i += 1
++        elif ch == "m":
++            total += float(num or 0) * 60.0
++            num = ""
++            i += 1
++        elif ch == "s":
++            total += float(num or 0)
++            num = ""
++            i += 1
++        else:
++            i += 1
++    return total
++
++
++def _make_socket_options(tcp_nodelay: bool) -> list[tuple[int, int, int]]:
++    if not tcp_nodelay:
++        return []
++    return [(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)]
++
++
++class UnifiedVLMClient:
++    """Async VLM client supporting both cold R0 baseline and warm persistent HTTP/2 R1-R7."""
++
++    def __init__(self, provider_cfg: ProviderConfig, ablation: AblationConfig) -> None:
++        self.provider_cfg = provider_cfg
++        self.ablation = ablation
++        self.rate_limits = RateLimitState()
++        self._client: httpx.AsyncClient | None = None
++        self._action_history: list[str] = []  # compact text-only history (old screenshots pruned!)
++
++    async def start(self) -> None:
++        if self.ablation.persistent_http2 and self._client is None:
++            transport = httpx.AsyncHTTPTransport(
++                http2=self.provider_cfg.provider != "mock",
++                retries=0,
++                socket_options=_make_socket_options(self.ablation.tcp_nodelay),
++            )
++            self._client = httpx.AsyncClient(
++                transport=transport,
++                timeout=httpx.Timeout(self.provider_cfg.timeout_s, connect=5.0),
++                limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=120.0),
++            )
++
++    async def close(self) -> None:
++        if self._client is not None:
++            await self._client.aclose()
++            self._client = None
++
++    def record_action_text(self, line: str) -> None:
++        self._action_history.append(line)
++        if len(self._action_history) > 8:
++            self._action_history = self._action_history[-8:]
++
++    def clear_history(self) -> None:
++        self._action_history.clear()
++
++    def _build_headers(self) -> dict[str, str]:
++        headers = {"Content-Type": "application/json", "User-Agent": "subsecond-cua/1.0"}
++        key = self.provider_cfg.get_api_key()
++        if self.provider_cfg.provider != "gemini" and key:
++            headers["Authorization"] = f"Bearer {key}"
++        return headers
++
++    def _gemini_url(self, stream: bool) -> str:
++        base = self.provider_cfg.resolved_base_url()
++        model = self.provider_cfg.resolved_model()
++        key = self.provider_cfg.get_api_key()
++        if stream:
++            return f"{base}/models/{model}:streamGenerateContent?alt=sse&key={key}"
++        return f"{base}/models/{model}:generateContent?key={key}"
++
++    def _build_gemini_body(self, instruction: str, image_b64: str, image_mime: str) -> dict[str, Any]:
++        # Static byte-identical prefix FIRST (never inject timestamps/UUIDs here!)
++        contents: list[dict[str, Any]] = []
++        if self.ablation.static_prefix_cache and self._action_history:
++            contents.append({
++                "role": "model",
++                "parts": [{"text": "Recent actions:\n" + "\n".join(self._action_history)}],
++            })
++        contents.append({
++            "role": "user",
++            "parts": [
++                {"text": instruction},
++                {"inline_data": {"mime_type": image_mime, "data": image_b64}},
++            ],
++        })
++        gen_cfg: dict[str, Any] = {
++            "temperature": self.provider_cfg.temperature,
++            "maxOutputTokens": self.ablation.max_tokens,
++        }
++        model = self.provider_cfg.resolved_model()
++        if "2.5" in model:
++            gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
++        elif self.provider_cfg.thinking_level:
++            gen_cfg["thinkingConfig"] = {"thinkingLevel": self.provider_cfg.thinking_level}
++        if self.ablation.media_resolution and self.ablation.media_resolution != "MEDIA_RESOLUTION_UNSPECIFIED":
++            gen_cfg["mediaResolution"] = self.ablation.media_resolution
++        return {
++            "system_instruction": {"parts": [{"text": self.ablation.system_prompt}]},
++            "contents": contents,
++            "generationConfig": gen_cfg,
++        }
++
++    def _build_openai_body(self, instruction: str, image_b64: str, image_mime: str, stream: bool) -> dict[str, Any]:
++        messages: list[dict[str, Any]] = [
++            {"role": "system", "content": self.ablation.system_prompt},
++        ]
++        if self.ablation.static_prefix_cache and self._action_history:
++            messages.append({
++                "role": "assistant",
++                "content": "Recent actions:\n" + "\n".join(self._action_history),
++            })
++        messages.append({
++            "role": "user",
++            "content": [
++                {"type": "text", "text": instruction},
++                {"type": "image_url", "image_url": {"url": f"data:{image_mime};base64,{image_b64}"}},
++            ],
++        })
++        body: dict[str, Any] = {
++            "model": self.provider_cfg.resolved_model(),
++            "temperature": self.provider_cfg.temperature,
++            "max_tokens": self.ablation.max_tokens,
++            "stream": stream,
++            "messages": messages,
++        }
++        if self.provider_cfg.provider == "groq":
++            body["reasoning_effort"] = self.provider_cfg.reasoning_effort
++        elif self.provider_cfg.provider == "openrouter":
++            body["provider"] = {"sort": "latency"}
++            if stream:
++                body["stream_options"] = {"include_usage": True}
++        elif self.provider_cfg.provider == "mock" and stream:
++            body["stream_options"] = {"include_usage": True}
++        return body
++
++    async def warmup(self) -> float:
++        """Send a tiny 1-token text-only warmup to establish TLS/HTTP2 socket & warm provider path."""
++        if not self.ablation.warmup:
++            return 0.0
++        await self.start()
++        t0 = time.perf_counter_ns()
++        assert self._client is not None
++        if self.provider_cfg.provider == "mock":
++            try:
++                await self._client.get(f"{self.provider_cfg.resolved_base_url().removesuffix('/v1')}/health")
++            except Exception:
++                pass
++            return round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++
++        headers = self._build_headers()
++        if self.provider_cfg.provider == "gemini":
++            url = self._gemini_url(stream=False)
++            gen_cfg: dict[str, Any] = {"maxOutputTokens": 1, "temperature": 0}
++            if "2.5" in self.provider_cfg.resolved_model():
++                gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
++            elif self.provider_cfg.thinking_level:
++                gen_cfg["thinkingConfig"] = {"thinkingLevel": self.provider_cfg.thinking_level}
++            body: dict[str, Any] = {"contents": [{"parts": [{"text": "ok"}]}], "generationConfig": gen_cfg}
++        else:
++            url = f"{self.provider_cfg.resolved_base_url()}/chat/completions"
++            body = {
++                "model": self.provider_cfg.resolved_model(),
++                "max_tokens": 1,
++                "temperature": 0,
++                "messages": [{"role": "user", "content": "ok"}],
++            }
++            if self.provider_cfg.provider == "groq":
++                body["reasoning_effort"] = self.provider_cfg.reasoning_effort
++        try:
++            resp = await self._client.post(url, headers=headers, json=body)
++            self.rate_limits.update_from_headers(resp.headers)
++        except Exception:
++            pass
++        return round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++
++    async def complete_once(
++        self,
++        instruction: str,
++        image_b64: str,
++        image_mime: str = "image/png",
++    ) -> StreamMetrics:
++        """Non-streaming single request (used by R0..R4 where full response is awaited)."""
++        t0 = time.perf_counter_ns()
++        metrics = StreamMetrics()
++        use_pool = self.ablation.persistent_http2 and self._client is not None
++        client = self._client if use_pool else httpx.AsyncClient(
++            http2=False,
++            timeout=httpx.Timeout(self.provider_cfg.timeout_s, connect=5.0),
++        )
++        try:
++            if self.provider_cfg.provider == "gemini":
++                url = self._gemini_url(stream=False)
++                body = self._build_gemini_body(instruction, image_b64, image_mime)
++            else:
++                url = f"{self.provider_cfg.resolved_base_url()}/chat/completions"
++                body = self._build_openai_body(instruction, image_b64, image_mime, stream=False)
++
++            resp = await client.post(url, headers=self._build_headers(), json=body)
++            metrics.http_status = resp.status_code
++            self.rate_limits.update_from_headers(resp.headers)
++            metrics.rate_limit_headers = {k: v for k, v in resp.headers.items() if "ratelimit" in k.lower()}
++            if resp.status_code != 200:
++                metrics.raw_text = resp.text[:400]
++                metrics.total_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++                metrics.ttft_ms = metrics.total_ms
++                return metrics
++
++            data = resp.json()
++            metrics.total_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++            metrics.ttft_ms = metrics.total_ms
++            if self.provider_cfg.provider == "gemini":
++                metrics.raw_text = _extract_gemini_text(data)
++                _populate_gemini_usage(metrics, data.get("usageMetadata") or {})
++            else:
++                metrics.raw_text = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
++                _populate_usage(metrics, data.get("usage") or {})
++            return metrics
++        finally:
++            if not use_pool:
++                await client.aclose()
++
++    async def stream_chunks(
++        self,
++        instruction: str,
++        image_b64: str,
++        image_mime: str,
++        metrics: StreamMetrics,
++    ) -> AsyncIterator[str]:
++        """Yield incremental text deltas from SSE stream; safely closes stream on cancellation."""
++        t0 = time.perf_counter_ns()
++        if self.ablation.persistent_http2 and self._client is None:
++            await self.start()
++        use_pool = self.ablation.persistent_http2 and self._client is not None
++        client = self._client if use_pool else httpx.AsyncClient(
++            http2=False,
++            timeout=httpx.Timeout(self.provider_cfg.timeout_s, connect=5.0),
++        )
++        is_gemini = self.provider_cfg.provider == "gemini"
++        if is_gemini:
++            url = self._gemini_url(stream=True)
++            body = self._build_gemini_body(instruction, image_b64, image_mime)
++        else:
++            url = f"{self.provider_cfg.resolved_base_url()}/chat/completions"
++            body = self._build_openai_body(instruction, image_b64, image_mime, stream=True)
++
++        resp: httpx.Response | None = None
++        try:
++            async with client.stream("POST", url, headers=self._build_headers(), json=body) as resp:
++                metrics.http_status = resp.status_code
++                self.rate_limits.update_from_headers(resp.headers)
++                metrics.rate_limit_headers = {k: v for k, v in resp.headers.items() if "ratelimit" in k.lower()}
++                if resp.status_code != 200:
++                    err_body = await resp.aread()
++                    metrics.raw_text = err_body.decode("utf-8", "ignore")[:400]
++                    metrics.total_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++                    return
++
++                acc: list[str] = []
++                async for raw_line in resp.aiter_lines():
++                    line = raw_line.strip()
++                    if not line.startswith("data: "):
++                        continue
++                    payload_s = line[6:].strip()
++                    if payload_s == "[DONE]":
++                        break
++                    try:
++                        j = json.loads(payload_s)
++                    except json.JSONDecodeError:
++                        continue
++                    if is_gemini:
++                        if j.get("usageMetadata"):
++                            _populate_gemini_usage(metrics, j["usageMetadata"])
++                        delta = _extract_gemini_text(j)
++                    else:
++                        usage = j.get("usage") or (j.get("x_groq") or {}).get("usage")
++                        if usage:
++                            _populate_usage(metrics, usage)
++                        delta = ((j.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
++                    if delta:
++                        if metrics.ttft_ms == 0.0:
++                            metrics.ttft_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++                        acc.append(delta)
++                        yield delta
++                metrics.raw_text = "".join(acc)
++        except asyncio.CancelledError:
++            metrics.cancelled = True
++            if resp is not None:
++                await resp.aclose()
++            raise
++        finally:
++            metrics.total_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++            if not use_pool:
++                await client.aclose()
++
++
++def _extract_gemini_text(payload: dict[str, Any]) -> str:
++    parts = (((payload.get("candidates") or [{}])[0]).get("content") or {}).get("parts") or []
++    return "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
++
++
++def _populate_gemini_usage(metrics: StreamMetrics, u: dict[str, Any]) -> None:
++    metrics.prompt_tokens = int(u.get("promptTokenCount", metrics.prompt_tokens) or 0)
++    metrics.completion_tokens = int(u.get("candidatesTokenCount", metrics.completion_tokens) or 0)
++    metrics.cached_tokens = int(u.get("cachedContentTokenCount", metrics.cached_tokens) or 0)
++    metrics.thoughts_tokens = int(u.get("thoughtsTokenCount", metrics.thoughts_tokens) or 0)
++
++
++def _populate_usage(metrics: StreamMetrics, usage: dict[str, Any]) -> None:
++    metrics.prompt_tokens = int(usage.get("prompt_tokens", metrics.prompt_tokens) or 0)
++    metrics.completion_tokens = int(usage.get("completion_tokens", metrics.completion_tokens) or 0)
++    ptd = usage.get("prompt_tokens_details") or {}
++    metrics.cached_tokens = int(ptd.get("cached_tokens", metrics.cached_tokens) or 0)
++    if "queue_time" in usage:
++        metrics.provider_queue_ms = round(float(usage["queue_time"]) * 1000.0, 3)
++    if "prompt_time" in usage:
++        metrics.provider_prompt_ms = round(float(usage["prompt_time"]) * 1000.0, 3)
++    if "completion_time" in usage:
++        metrics.provider_completion_ms = round(float(usage["completion_time"]) * 1000.0, 3)
+--- v0.0.0/src/perception.py
++++ v0.1.0/src/perception.py
+@@ -0,0 +1,306 @@
++"""Perception layer: FrameSlot overwrite backpressure, blurred L1 diff gating, JPEG pre-encode, and pluggable capture backends."""
++
++from __future__ import annotations
++
++import base64
++import sys
++import threading
++import time
++from dataclasses import dataclass, field
++from typing import Any, Protocol
++
++import cv2
++import numpy as np
++
++from src.config import (
++    CHANGED_RATIO_THRESHOLD,
++    OPT_HEIGHT,
++    OPT_JPEG_QUALITY,
++    OPT_WIDTH,
++    PIXEL_DIFF_THRESHOLD,
++    THUMB_HEIGHT,
++    THUMB_WIDTH,
++)
++
++
++@dataclass
++class FrameSnapshot:
++    """Immutable-by-convention screen snapshot tagged with monotonic timestamp and window identity."""
++
++    frame_id: int
++    ts_mono_ns: int
++    bgr_full: np.ndarray
++    bgr_thumb: np.ndarray
++    width: int
++    height: int
++    active_window_id: str = "default"
++    win_rect: tuple[int, int, int, int] = (0, 0, 1280, 720)  # (left, top, width, height)
++    jpeg_bytes: bytes | None = None
++    jpeg_b64: str | None = None
++    png_bytes: bytes | None = None
++    png_b64: str | None = None
++    diff_ratio: float = 0.0
++    encode_ms: float = 0.0
++    capture_ms: float = 0.0
++    meta: dict[str, Any] = field(default_factory=dict)
++
++    def age_ms(self, now_ns: int | None = None) -> float:
++        ref = now_ns if now_ns is not None else time.perf_counter_ns()
++        return round(max(0, ref - self.ts_mono_ns) / 1_000_000.0, 3)
++
++    def get_jpeg_b64(self, width: int = OPT_WIDTH, height: int = OPT_HEIGHT, quality: int = OPT_JPEG_QUALITY) -> tuple[str, int, float]:
++        if self.jpeg_b64 is not None and self.jpeg_bytes is not None:
++            return self.jpeg_b64, len(self.jpeg_bytes), 0.0
++        t0 = time.perf_counter_ns()
++        resized = cv2.resize(self.bgr_full, (width, height), interpolation=cv2.INTER_LINEAR)
++        ok, buf = cv2.imencode(".jpg", resized, [cv2.IMWRITE_JPEG_QUALITY, quality])
++        if not ok:
++            raise RuntimeError("cv2.imencode JPEG failed")
++        raw = buf.tobytes()
++        b64 = base64.b64encode(raw).decode("ascii")
++        enc_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        self.jpeg_bytes = raw
++        self.jpeg_b64 = b64
++        self.encode_ms = enc_ms
++        return b64, len(raw), enc_ms
++
++    def get_png_b64(self) -> tuple[str, int, float]:
++        if self.png_b64 is not None and self.png_bytes is not None:
++            return self.png_b64, len(self.png_bytes), 0.0
++        t0 = time.perf_counter_ns()
++        ok, buf = cv2.imencode(".png", self.bgr_full)
++        if not ok:
++            raise RuntimeError("cv2.imencode PNG failed")
++        raw = buf.tobytes()
++        b64 = base64.b64encode(raw).decode("ascii")
++        enc_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        self.png_bytes = raw
++        self.png_b64 = b64
++        self.encode_ms = enc_ms
++        return b64, len(raw), enc_ms
++
++
++class FrameDiffGate:
++    """Zero-allocation blurred 160x90 L1 diff gate (~0.2-0.5ms CPU).
++
++    Ignores blinking 2px text carets and subtle subpixel jitter so idle screens burn $0.
++    """
++
++    def __init__(
++        self,
++        thumb_w: int = THUMB_WIDTH,
++        thumb_h: int = THUMB_HEIGHT,
++        pixel_thresh: int = PIXEL_DIFF_THRESHOLD,
++        ratio_thresh: float = CHANGED_RATIO_THRESHOLD,
++    ) -> None:
++        self.thumb_w = thumb_w
++        self.thumb_h = thumb_h
++        self.pixel_thresh = pixel_thresh
++        self.ratio_thresh = ratio_thresh
++        self._prev_gray: np.ndarray | None = None
++        self._diff_buf = np.empty((thumb_h, thumb_w), dtype=np.uint8)
++        self._total_pixels = float(thumb_w * thumb_h)
++
++    def make_thumb(self, bgr: np.ndarray) -> np.ndarray:
++        small = cv2.resize(bgr, (self.thumb_w, self.thumb_h), interpolation=cv2.INTER_AREA)
++        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
++        return cv2.GaussianBlur(gray, (3, 3), 0)
++
++    def check(self, bgr_thumb: np.ndarray) -> tuple[bool, float]:
++        if self._prev_gray is None or self._prev_gray.shape != bgr_thumb.shape:
++            self._prev_gray = bgr_thumb.copy()
++            return True, 1.0
++        cv2.absdiff(bgr_thumb, self._prev_gray, self._diff_buf)
++        changed = int(np.count_nonzero(self._diff_buf > self.pixel_thresh))
++        ratio = changed / self._total_pixels
++        if ratio >= self.ratio_thresh:
++            np.copyto(self._prev_gray, bgr_thumb)
++            return True, round(ratio, 5)
++        return False, round(ratio, 5)
++
++    def reset(self) -> None:
++        self._prev_gray = None
++
++
++class FrameSlot:
++    """Single-slot latest-wins atomic overwrite buffer solving 30 FPS vs 2 FPS backpressure."""
++
++    def __init__(self) -> None:
++        self._current: FrameSnapshot | None = None
++        self._consumed_id: int = -1
++        self._lock = threading.Lock()
++        self.captured_count: int = 0
++        self.changed_count: int = 0
++        self.dropped_count: int = 0
++        self.max_frame_age_ms: float = 0.0
++
++    def replace(self, snap: FrameSnapshot, is_changed: bool = True) -> None:
++        with self._lock:
++            if self._current is not None and self._current.frame_id > self._consumed_id:
++                self.dropped_count += 1
++            self._current = snap
++            self.captured_count += 1
++            if is_changed:
++                self.changed_count += 1
++
++    def get(self, mark_consumed: bool = False) -> FrameSnapshot | None:
++        with self._lock:
++            snap = self._current
++            if snap is None:
++                return None
++            age = snap.age_ms()
++            if age > self.max_frame_age_ms:
++                self.max_frame_age_ms = age
++            if mark_consumed:
++                self._consumed_id = snap.frame_id
++            return snap
++
++    def stats(self) -> dict[str, int | float]:
++        with self._lock:
++            return {
++                "captured": self.captured_count,
++                "changed": self.changed_count,
++                "dropped": self.dropped_count,
++                "max_frame_age_ms": round(self.max_frame_age_ms, 3),
++            }
++
++
++def encode_frame_bytes(bgr: np.ndarray, fmt: str = "jpeg", width: int | None = None, height: int | None = None, quality: int = 72) -> tuple[bytes, float]:
++    """Encode a BGR frame to JPEG/PNG/WebP bytes and return (bytes, encode_ms)."""
++    t0 = time.perf_counter_ns()
++    img = bgr if (width is None or height is None or (bgr.shape[1] == width and bgr.shape[0] == height)) else cv2.resize(bgr, (width, height), interpolation=cv2.INTER_LINEAR)
++    if fmt == "jpeg":
++        ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
++    elif fmt == "png":
++        ok, buf = cv2.imencode(".png", img)
++    elif fmt == "webp":
++        ok, buf = cv2.imencode(".webp", img, [cv2.IMWRITE_WEBP_QUALITY, quality])
++    else:
++        raise ValueError(f"Unsupported format: {fmt}")
++    if not ok:
++        raise RuntimeError(f"cv2.imencode {fmt} failed")
++    return buf.tobytes(), round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++
++
++def decode_image_bytes(raw: bytes) -> np.ndarray:
++    arr = np.frombuffer(raw, dtype=np.uint8)
++    bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
++    if bgr is None:
++        raise RuntimeError("cv2.imdecode returned None")
++    return bgr
++
++
++class CaptureBackend(Protocol):
++    async def grab_frame(self, frame_id: int) -> FrameSnapshot: ...
++
++
++class PlaywrightCaptureBackend:
++    """Fast headless browser capture backend via CDP Page.captureScreenshot."""
++
++    def __init__(self, page: Any, cdp: Any | None = None, viewport: tuple[int, int] = (1280, 720)) -> None:
++        self.page = page
++        self.cdp = cdp
++        self.viewport = viewport
++        self._diff = FrameDiffGate()
++
++    async def grab_frame(self, frame_id: int, fmt: str = "jpeg", quality: int = 85) -> FrameSnapshot:
++        t0 = time.perf_counter_ns()
++        if self.cdp is not None:
++            params: dict[str, Any] = {"format": fmt}
++            if fmt == "jpeg":
++                params["quality"] = quality
++            res = await self.cdp.send("Page.captureScreenshot", params)
++            raw = base64.b64decode(res["data"])
++        else:
++            kwargs: dict[str, Any] = {"type": fmt}
++            if fmt == "jpeg":
++                kwargs["quality"] = quality
++            raw = await self.page.screenshot(**kwargs)
++        cap_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        bgr = decode_image_bytes(raw)
++        h, w = bgr.shape[:2]
++        thumb = self._diff.make_thumb(bgr)
++        # Window identity includes page URL + modal visibility flag (instant <0.1ms Tier 1 signal)
++        win_id = self.page.url
++        try:
++            modal_vis = await self.page.evaluate("() => !!(window.__TESTBED_STATE__ && window.__TESTBED_STATE__.modal_visible)")
++            if modal_vis:
++                win_id = f"{win_id}#MODAL_ACTIVE"
++        except Exception:
++            pass
++        return FrameSnapshot(
++            frame_id=frame_id,
++            ts_mono_ns=time.perf_counter_ns(),
++            bgr_full=bgr,
++            bgr_thumb=thumb,
++            width=w,
++            height=h,
++            active_window_id=win_id,
++            win_rect=(0, 0, w, h),
++            capture_ms=cap_ms,
++        )
++
++
++class DesktopCaptureBackend:
++    """Cross-platform OS desktop capture: dxcam on Windows (with mss fallback), mss on Linux/macOS."""
++
++    def __init__(self, monitor_index: int = 1) -> None:
++        self.monitor_index = monitor_index
++        self._diff = FrameDiffGate()
++        self._dxcam = None
++        self._mss = None
++        if sys.platform == "win32":
++            try:
++                import dxcam  # type: ignore
++
++                self._dxcam = dxcam.create(output_color="BGR")
++            except Exception:
++                self._dxcam = None
++        if self._dxcam is None:
++            import mss
++
++            self._mss = mss.mss()
++
++    def _active_window_id(self) -> str:
++        if sys.platform == "win32":
++            try:
++                import ctypes
++
++                return str(ctypes.windll.user32.GetForegroundWindow())
++            except Exception:
++                return "win32-default"
++        return "desktop-default"
++
++    async def grab_frame(self, frame_id: int) -> FrameSnapshot:
++        t0 = time.perf_counter_ns()
++        if self._dxcam is not None:
++            bgr = self._dxcam.grab()
++            if bgr is None:
++                raise RuntimeError("No new DXGI frame")
++        else:
++            assert self._mss is not None
++            mon = self._mss.monitors[self.monitor_index]
++            shot = self._mss.grab(mon)
++            bgr = np.array(shot, dtype=np.uint8)[:, :, :3]
++        cap_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        h, w = bgr.shape[:2]
++        thumb = self._diff.make_thumb(bgr)
++        return FrameSnapshot(
++            frame_id=frame_id,
++            ts_mono_ns=time.perf_counter_ns(),
++            bgr_full=bgr,
++            bgr_thumb=thumb,
++            width=w,
++            height=h,
++            active_window_id=self._active_window_id(),
++            win_rect=(0, 0, w, h),
++            capture_ms=cap_ms,
++        )
++
++
++def map_norm_to_screen(nx: int, ny: int, win_rect: tuple[int, int, int, int]) -> tuple[int, int]:
++    """Map normalized [0..1000] coordinates back to pixel coordinates within win_rect."""
++    left, top, width, height = win_rect
++    px = int(round(left + (max(0, min(1000, nx)) / 1000.0) * width))
++    py = int(round(top + (max(0, min(1000, ny)) / 1000.0) * height))
++    return px, py
+--- v0.0.0/src/telemetry.py
++++ v0.1.0/src/telemetry.py
+@@ -0,0 +1,187 @@
++"""High-resolution 6-clock telemetry with append-only JSONL output and percentiles."""
++
++from __future__ import annotations
++
++import json
++import math
++import time
++from dataclasses import asdict, dataclass, field
++from pathlib import Path
++from typing import Any, Iterable
++
++
++def now_ns() -> int:
++    return time.perf_counter_ns()
++
++
++def ns_to_ms(delta_ns: int) -> float:
++    return round(delta_ns / 1_000_000.0, 3)
++
++
++@dataclass
++class TraceContext:
++    """Tracks one benchmark trial across all 6 pipeline clocks."""
++
++    trial_id: str
++    rung: str
++    scenario: str
++    model: str
++    provider: str
++    ui_epoch: int = 0
++    frame_seq: int = 0
++    seed: int = 42
++    # Clock timestamps (perf_counter_ns)
++    t_trigger_ns: int = 0
++    t_capture_start_ns: int = 0
++    t_capture_end_ns: int = 0
++    t_encode_end_ns: int = 0
++    t_stt_start_ns: int = 0
++    t_stt_end_ns: int = 0
++    t_req_send_ns: int = 0
++    t_first_byte_ns: int = 0
++    t_first_cmd_ns: int = 0
++    t_stream_end_ns: int = 0
++    t_stale_start_ns: int = 0
++    t_stale_end_ns: int = 0
++    t_exec_start_ns: int = 0
++    t_exec_end_ns: int = 0
++    t_all_actions_done_ns: int = 0
++    # Direct override durations (ms) when measured outside contiguous spans (e.g., pre-encoded frame)
++    capture_ms: float = 0.0
++    encode_ms: float = 0.0
++    queue_wait_ms: float = 0.0
++    frame_age_ms: float = 0.0
++    stt_ms: float = 0.0
++    observation_ms: float = 0.0
++    transport_ttft_ms: float = 0.0
++    stream_parse_ms: float = 0.0
++    staleness_check_ms: float = 0.0
++    os_exec_ms: float = 0.0
++    glass_to_action_ms: float = 0.0
++    voice_to_action_ms: float = 0.0
++    total_stream_ms: float = 0.0
++    total_workflow_ms: float = 0.0
++    # Provider internal timing (when returned, e.g. Groq usage)
++    provider_queue_ms: float = 0.0
++    provider_prompt_ms: float = 0.0
++    provider_completion_ms: float = 0.0
++    # Token & cost accounting
++    prompt_tokens: int = 0
++    completion_tokens: int = 0
++    cached_tokens: int = 0
++    payload_bytes: int = 0
++    cost_usd: float = 0.0
++    # Outcome / safety / accuracy metrics
++    outcome: str = "ok"  # ok | stale_abort | epoch_cancelled | error | wrong_target | idle_skipped
++    stale_aborted: bool = False
++    false_abort: bool = False
++    epoch_cancelled: bool = False
++    bargein_cancel_ms: float = 0.0
++    orphan_clicks: int = 0
++    destructive_click: bool = False
++    click_hit: bool | None = None
++    pixel_error_px: float | None = None
++    target_xy_px: list[float] | None = None
++    clicked_xy_px: list[float] | None = None
++    raw_output: str = ""
++    actions_executed: int = 0
++    step_timestamps_ms: dict[str, float] = field(default_factory=dict)
++    extra: dict[str, Any] = field(default_factory=dict)
++
++    def finalize_clocks(self) -> "TraceContext":
++        """Compute derived clock durations from recorded perf_counter_ns timestamps."""
++        if self.t_capture_start_ns and self.t_capture_end_ns and self.capture_ms == 0.0:
++            self.capture_ms = ns_to_ms(max(0, self.t_capture_end_ns - self.t_capture_start_ns))
++        if self.t_capture_end_ns and self.t_encode_end_ns and self.encode_ms == 0.0:
++            self.encode_ms = ns_to_ms(max(0, self.t_encode_end_ns - self.t_capture_end_ns))
++        if self.observation_ms == 0.0:
++            self.observation_ms = round(self.capture_ms + self.encode_ms + self.queue_wait_ms, 3)
++
++        if self.t_stt_start_ns and self.t_stt_end_ns and self.stt_ms == 0.0:
++            self.stt_ms = ns_to_ms(max(0, self.t_stt_end_ns - self.t_stt_start_ns))
++
++        if self.t_req_send_ns and self.t_first_byte_ns and self.transport_ttft_ms == 0.0:
++            self.transport_ttft_ms = ns_to_ms(max(0, self.t_first_byte_ns - self.t_req_send_ns))
++        if self.t_first_byte_ns and self.t_first_cmd_ns and self.stream_parse_ms == 0.0:
++            self.stream_parse_ms = ns_to_ms(max(0, self.t_first_cmd_ns - self.t_first_byte_ns))
++        if self.t_req_send_ns and self.t_stream_end_ns and self.total_stream_ms == 0.0:
++            self.total_stream_ms = ns_to_ms(max(0, self.t_stream_end_ns - self.t_req_send_ns))
++
++        if self.t_stale_start_ns and self.t_stale_end_ns and self.staleness_check_ms == 0.0:
++            self.staleness_check_ms = ns_to_ms(max(0, self.t_stale_end_ns - self.t_stale_start_ns))
++        if self.t_exec_start_ns and self.t_exec_end_ns and self.os_exec_ms == 0.0:
++            self.os_exec_ms = ns_to_ms(max(0, self.t_exec_end_ns - self.t_exec_start_ns))
++
++        # Glass-to-action: trigger -> first action executed (excludes STT when comparing pure vision loop)
++        end_ns = self.t_exec_end_ns or self.t_first_cmd_ns
++        if self.t_trigger_ns and end_ns and self.glass_to_action_ms == 0.0:
++            raw = ns_to_ms(max(0, end_ns - self.t_trigger_ns))
++            self.glass_to_action_ms = round(max(0.0, raw - self.stt_ms), 3) if self.t_stt_start_ns else raw
++        if self.t_trigger_ns and end_ns and self.voice_to_action_ms == 0.0:
++            self.voice_to_action_ms = ns_to_ms(max(0, end_ns - self.t_trigger_ns))
++
++        all_end = self.t_all_actions_done_ns or end_ns
++        if self.t_trigger_ns and all_end and self.total_workflow_ms == 0.0:
++            self.total_workflow_ms = ns_to_ms(max(0, all_end - self.t_trigger_ns))
++        return self
++
++    def to_dict(self) -> dict[str, Any]:
++        return asdict(self)
++
++
++class JSONLWriter:
++    """Append-only durable JSONL writer for benchmark traces."""
++
++    def __init__(self, path: str | Path) -> None:
++        self.path = Path(path)
++        self.path.parent.mkdir(parents=True, exist_ok=True)
++
++    def append(self, record: TraceContext | dict[str, Any]) -> None:
++        data = record.to_dict() if isinstance(record, TraceContext) else record
++        line = json.dumps(data, separators=(",", ":"), sort_keys=False)
++        with self.path.open("a", encoding="utf-8") as f:
++            f.write(line + "\n")
++
++
++def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
++    p = Path(path)
++    if not p.exists():
++        return []
++    rows: list[dict[str, Any]] = []
++    with p.open("r", encoding="utf-8") as f:
++        for line in f:
++            line = line.strip()
++            if line:
++                rows.append(json.loads(line))
++    return rows
++
++
++def percentile(values: Iterable[float], pct: float) -> float:
++    """Linear-interpolated percentile (0..100)."""
++    xs = sorted(v for v in values if v is not None and not math.isnan(v))
++    if not xs:
++        return 0.0
++    if len(xs) == 1:
++        return round(float(xs[0]), 3)
++    k = (len(xs) - 1) * (pct / 100.0)
++    f = math.floor(k)
++    c = math.ceil(k)
++    if f == c:
++        return round(float(xs[int(k)]), 3)
++    val = xs[int(f)] * (c - k) + xs[int(c)] * (k - f)
++    return round(float(val), 3)
++
++
++def summarize_series(values: Iterable[float]) -> dict[str, float | int]:
++    xs = sorted(float(v) for v in values if v is not None and not math.isnan(v))
++    if not xs:
++        return {"n": 0, "p50": 0.0, "p95": 0.0, "p99": 0.0, "min": 0.0, "max": 0.0, "mean": 0.0}
++    return {
++        "n": len(xs),
++        "p50": percentile(xs, 50),
++        "p95": percentile(xs, 95),
++        "p99": percentile(xs, 99),
++        "min": round(xs[0], 3),
++        "max": round(xs[-1], 3),
++        "mean": round(sum(xs) / len(xs), 3),
++    }
+--- v0.0.0/src/versioning.py
++++ v0.1.0/src/versioning.py
+@@ -0,0 +1,495 @@
++"""Incremental local versioning system for subsecond-cua.
++
++Stores content-addressed incremental delta snapshots under .versions/:
++  - .versions/manifest.json         Ordered ledger of versions, parent links, hashes, metrics & deltas
++  - .versions/objects/<sha256>      Deduplicated compressed blobs (only changed files stored once!)
++  - .versions/snapshots/<ver>/      Snapshot metadata JSON + unified patch diff vs parent version
++
++Updates VERSION, pyproject.toml, CHANGELOG.md, and optionally creates a git commit + annotated tag.
++
++CLI usage:
++  python -m src.versioning status
++  python -m src.versioning bump --part minor --message "Add S1-S6 testbed" [--metrics results/live/summary.json] [--commit --tag]
++  python -m src.versioning log
++  python -m src.versioning diff [vA] [vB]
++  python -m src.versioning rollback <version> [--force]
++"""
++
++from __future__ import annotations
++
++import argparse
++import difflib
++import hashlib
++import json
++import re
++import subprocess
++import sys
++import zlib
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Any
++
++TRACKED_GLOBS = [
++    "src/**/*.py",
++    "benchmark/**/*.py",
++    "benchmark/testbed/**/*",
++    "demo/**/*.py",
++    "tests/**/*.py",
++    "Makefile",
++    "pyproject.toml",
++    ".env.example",
++    "README.md",
++]
++
++EXCLUDED_PARTS = {"__pycache__", ".venv", ".git", ".versions", ".pytest_cache", "frames", "replay_audio"}
++
++
++def _sha256_bytes(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def _parse_semver(ver: str) -> tuple[int, int, int]:
++    m = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", ver.strip())
++    if not m:
++        raise ValueError(f"Invalid semantic version: {ver!r}")
++    return int(m.group(1)), int(m.group(2)), int(m.group(3))
++
++
++def _bump_semver(ver: str, part: str) -> str:
++    major, minor, patch = _parse_semver(ver)
++    if part == "major":
++        return f"{major + 1}.0.0"
++    if part == "minor":
++        return f"{major}.{minor + 1}.0"
++    if part == "patch":
++        return f"{major}.{minor}.{patch + 1}"
++    if part == "init":
++        return f"{major}.{minor}.{patch}"
++    raise ValueError(f"Unknown bump part {part!r}; expected major|minor|patch|init")
++
++
++class LocalVersionStore:
++    """Content-addressed incremental versioning engine with metric delta tracking."""
++
++    def __init__(self, root: Path | str | None = None) -> None:
++        self.root = Path(root).resolve() if root else Path(__file__).resolve().parent.parent
++        self.version_file = self.root / "VERSION"
++        self.changelog_file = self.root / "CHANGELOG.md"
++        self.pyproject_file = self.root / "pyproject.toml"
++        self.store_dir = self.root / ".versions"
++        self.objects_dir = self.store_dir / "objects"
++        self.snapshots_dir = self.store_dir / "snapshots"
++        self.manifest_path = self.store_dir / "manifest.json"
++
++    def _ensure_dirs(self) -> None:
++        self.objects_dir.mkdir(parents=True, exist_ok=True)
++        self.snapshots_dir.mkdir(parents=True, exist_ok=True)
++
++    def load_manifest(self) -> dict[str, Any]:
++        if not self.manifest_path.exists():
++            return {"schema": 1, "head": None, "versions": []}
++        return json.loads(self.manifest_path.read_text(encoding="utf-8"))
++
++    def save_manifest(self, manifest: dict[str, Any]) -> None:
++        self._ensure_dirs()
++        self.manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
++
++    def current_version(self) -> str:
++        if self.version_file.exists():
++            return self.version_file.read_text(encoding="utf-8").strip()
++        manifest = self.load_manifest()
++        return manifest.get("head") or "0.0.0"
++
++    def collect_tracked_files(self) -> dict[str, str]:
++        """Return {relative_posix_path: sha256} for all tracked source files."""
++        files: dict[str, str] = {}
++        for pattern in TRACKED_GLOBS:
++            for p in self.root.glob(pattern):
++                if not p.is_file():
++                    continue
++                rel = p.relative_to(self.root)
++                if any(part in EXCLUDED_PARTS for part in rel.parts):
++                    continue
++                if p.suffix in {".pyc", ".pyo", ".png", ".jpg", ".mp4", ".wav"}:
++                    continue
++                data = p.read_bytes()
++                files[rel.as_posix()] = _sha256_bytes(data)
++        return dict(sorted(files.items()))
++
++    def _store_object(self, data: bytes) -> tuple[str, bool]:
++        digest = _sha256_bytes(data)
++        obj_path = self.objects_dir / digest[:2] / digest
++        if obj_path.exists():
++            return digest, False
++        obj_path.parent.mkdir(parents=True, exist_ok=True)
++        obj_path.write_bytes(zlib.compress(data, level=6))
++        return digest, True
++
++    def _read_object(self, digest: str) -> bytes:
++        obj_path = self.objects_dir / digest[:2] / digest
++        if not obj_path.exists():
++            raise FileNotFoundError(f"Missing version object: {digest}")
++        return zlib.decompress(obj_path.read_bytes())
++
++    def _find_snapshot(self, version: str) -> dict[str, Any]:
++        ver = version.lstrip("v")
++        snap_path = self.snapshots_dir / ver / "snapshot.json"
++        if not snap_path.exists():
++            raise KeyError(f"Version snapshot not found: {ver}")
++        return json.loads(snap_path.read_text(encoding="utf-8"))
++
++    def compute_file_delta(self, old_files: dict[str, str], new_files: dict[str, str]) -> dict[str, list[str]]:
++        added = sorted(k for k in new_files if k not in old_files)
++        removed = sorted(k for k in old_files if k not in new_files)
++        modified = sorted(k for k in new_files if k in old_files and old_files[k] != new_files[k])
++        return {"added": added, "modified": modified, "removed": removed}
++
++    def _build_unified_diff(self, old_files: dict[str, str], new_files: dict[str, str], label_old: str, label_new: str) -> str:
++        delta = self.compute_file_delta(old_files, new_files)
++        chunks: list[str] = []
++        for path in sorted(set(delta["added"]) | set(delta["modified"]) | set(delta["removed"])):
++            old_bytes = self._read_object(old_files[path]) if path in old_files else b""
++            new_bytes = self._read_object(new_files[path]) if path in new_files else b""
++            try:
++                old_lines = old_bytes.decode("utf-8").splitlines(keepends=True)
++                new_lines = new_bytes.decode("utf-8").splitlines(keepends=True)
++            except UnicodeDecodeError:
++                chunks.append(f"Binary files a/{path} and b/{path} differ\n")
++                continue
++            ud = list(
++                difflib.unified_diff(
++                    old_lines,
++                    new_lines,
++                    fromfile=f"{label_old}/{path}",
++                    tofile=f"{label_new}/{path}",
++                    n=3,
++                )
++            )
++            chunks.extend(ud)
++        return "".join(chunks)
++
++    def _extract_key_metrics(self, metrics_path: Path | None) -> dict[str, Any]:
++        if not metrics_path or not metrics_path.exists():
++            return {}
++        raw = json.loads(metrics_path.read_text(encoding="utf-8"))
++        out: dict[str, Any] = {}
++        # Support summary.json shape produced by benchmark/analyze.py OR flat metric dicts
++        if "headline" in raw and isinstance(raw["headline"], dict):
++            h = raw["headline"]
++            for k in (
++                "r0_p50_ms",
++                "r7_p50_ms",
++                "r7_p95_ms",
++                "r7_voice_p50_ms",
++                "speedup_x",
++                "latency_reduction_pct",
++                "s1_click_accuracy_pct",
++                "s3_stale_rejection_pct",
++                "s4_bargein_cancel_p50_ms",
++                "s4_orphan_clicks",
++                "s5_idle_calls",
++                "s5_idle_cost_per_hr",
++            ):
++                if k in h:
++                    out[k] = h[k]
++            return out
++        for k, v in raw.items():
++            if isinstance(v, (int, float, str, bool)):
++                out[k] = v
++        return out
++
++    def _compute_metric_deltas(self, prev: dict[str, Any], curr: dict[str, Any]) -> dict[str, float]:
++        deltas: dict[str, float] = {}
++        for k, v in curr.items():
++            if isinstance(v, (int, float)) and isinstance(prev.get(k), (int, float)):
++                deltas[k] = round(float(v) - float(prev[k]), 3)
++        return deltas
++
++    def _update_pyproject_version(self, new_ver: str) -> None:
++        if not self.pyproject_file.exists():
++            return
++        text = self.pyproject_file.read_text(encoding="utf-8")
++        updated = re.sub(
++            r'^version\s*=\s*"[^"]+"',
++            f'version = "{new_ver}"',
++            text,
++            count=1,
++            flags=re.MULTILINE,
++        )
++        self.pyproject_file.write_text(updated, encoding="utf-8")
++
++    def _append_changelog(
++        self,
++        version: str,
++        parent: str | None,
++        timestamp: str,
++        message: str,
++        delta: dict[str, list[str]],
++        metrics: dict[str, Any],
++        metric_deltas: dict[str, float],
++    ) -> None:
++        header = "# Changelog\n\nAll incremental local versions tracked by `src/versioning.py`.\n\n"
++        if not self.changelog_file.exists():
++            body = ""
++        else:
++            existing = self.changelog_file.read_text(encoding="utf-8")
++            body = re.sub(r"^# Changelog\s*\n+(?:All incremental local versions[^\n]*\n+)?", "", existing)
++
++        lines = [f"## v{version} ({timestamp[:10]})"]
++        if parent:
++            lines.append(f"- **Parent:** `v{parent}`")
++        lines.append(f"- **Summary:** {message}")
++        lines.append(
++            f"- **Delta:** +{len(delta['added'])} added, ~{len(delta['modified'])} modified, -{len(delta['removed'])} removed"
++        )
++        if metrics:
++            m_str = ", ".join(f"`{k}={v}`" for k, v in metrics.items())
++            lines.append(f"- **Metrics:** {m_str}")
++        if metric_deltas:
++            d_str = ", ".join(f"`{k}={v:+g}`" for k, v in metric_deltas.items())
++            lines.append(f"- **Metric Δ vs prev:** {d_str}")
++        entry = "\n".join(lines) + "\n\n"
++        self.changelog_file.write_text(header + entry + body, encoding="utf-8")
++
++    def status(self) -> dict[str, Any]:
++        manifest = self.load_manifest()
++        head = manifest.get("head")
++        curr_files = self.collect_tracked_files()
++        if head:
++            parent_snap = self._find_snapshot(head)
++            delta = self.compute_file_delta(parent_snap["files"], curr_files)
++        else:
++            delta = {"added": sorted(curr_files.keys()), "modified": [], "removed": []}
++        return {
++            "version": self.current_version(),
++            "head_snapshot": head,
++            "total_snapshots": len(manifest.get("versions", [])),
++            "tracked_file_count": len(curr_files),
++            "pending_changes": delta,
++            "dirty": bool(delta["added"] or delta["modified"] or delta["removed"]),
++        }
++
++    def create_snapshot(
++        self,
++        part: str = "patch",
++        message: str = "incremental update",
++        metrics_path: Path | str | None = None,
++        explicit_version: str | None = None,
++        git_commit: bool = False,
++        git_tag: bool = False,
++    ) -> dict[str, Any]:
++        self._ensure_dirs()
++        manifest = self.load_manifest()
++        parent = manifest.get("head")
++        base_ver = parent or self.current_version()
++        if explicit_version:
++            new_ver = explicit_version.lstrip("v")
++            _parse_semver(new_ver)
++        elif parent is None and part == "init":
++            new_ver = base_ver if base_ver != "0.0.0" else "0.1.0"
++        else:
++            new_ver = _bump_semver(base_ver, part)
++
++        if any(v["version"] == new_ver for v in manifest["versions"]):
++            raise ValueError(f"Version {new_ver} already exists in local store")
++
++        # Persist VERSION & pyproject before collecting so snapshot includes them
++        self.version_file.write_text(new_ver + "\n", encoding="utf-8")
++        self._update_pyproject_version(new_ver)
++
++        curr_files = self.collect_tracked_files()
++        new_objects = 0
++        for rel in curr_files:
++            data = (self.root / rel).read_bytes()
++            _, created = self._store_object(data)
++            if created:
++                new_objects += 1
++
++        old_files = self._find_snapshot(parent)["files"] if parent else {}
++        prev_metrics = manifest["versions"][-1].get("metrics", {}) if manifest["versions"] else {}
++        delta = self.compute_file_delta(old_files, curr_files)
++        metrics = self._extract_key_metrics(Path(metrics_path) if metrics_path else None)
++        metric_deltas = self._compute_metric_deltas(prev_metrics, metrics)
++        ts = datetime.now(timezone.utc).isoformat(timespec="seconds")
++
++        # Write unified diff patch vs parent
++        snap_dir = self.snapshots_dir / new_ver
++        snap_dir.mkdir(parents=True, exist_ok=True)
++        diff_text = self._build_unified_diff(old_files, curr_files, f"v{parent or '0.0.0'}", f"v{new_ver}")
++        (snap_dir / "delta.patch").write_text(diff_text, encoding="utf-8")
++
++        git_sha = ""
++        snapshot_meta = {
++            "version": new_ver,
++            "parent": parent,
++            "timestamp": ts,
++            "message": message,
++            "delta": delta,
++            "new_objects_stored": new_objects,
++            "total_files": len(curr_files),
++            "metrics": metrics,
++            "metric_deltas": metric_deltas,
++            "files": curr_files,
++            "git_sha": git_sha,
++        }
++        (snap_dir / "snapshot.json").write_text(json.dumps(snapshot_meta, indent=2) + "\n", encoding="utf-8")
++
++        self._append_changelog(new_ver, parent, ts, message, delta, metrics, metric_deltas)
++
++        ledger_entry = {
++            "version": new_ver,
++            "parent": parent,
++            "timestamp": ts,
++            "message": message,
++            "added": len(delta["added"]),
++            "modified": len(delta["modified"]),
++            "removed": len(delta["removed"]),
++            "new_objects": new_objects,
++            "metrics": metrics,
++            "metric_deltas": metric_deltas,
++            "git_sha": git_sha,
++        }
++        manifest["head"] = new_ver
++        manifest["versions"].append(ledger_entry)
++        self.save_manifest(manifest)
++
++        if git_commit:
++            subprocess.run(["git", "add", "-A"], cwd=self.root, check=True)
++            commit_msg = f"v{new_ver}: {message}"
++            subprocess.run(["git", "commit", "-m", commit_msg], cwd=self.root, check=False)
++            sha = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=self.root, text=True).strip()
++            snapshot_meta["git_sha"] = sha
++            ledger_entry["git_sha"] = sha
++            (snap_dir / "snapshot.json").write_text(json.dumps(snapshot_meta, indent=2) + "\n", encoding="utf-8")
++            self.save_manifest(manifest)
++            if git_tag:
++                subprocess.run(["git", "tag", "-fa", f"v{new_ver}", "-m", commit_msg], cwd=self.root, check=True)
++
++        return snapshot_meta
++
++    def diff(self, ver_a: str | None = None, ver_b: str | None = None) -> str:
++        manifest = self.load_manifest()
++        if not manifest["versions"]:
++            return "No snapshots recorded yet.\n"
++        if ver_a and ver_b:
++            fa = self._find_snapshot(ver_a)["files"]
++            fb = self._find_snapshot(ver_b)["files"]
++            return self._build_unified_diff(fa, fb, f"v{ver_a.lstrip('v')}", f"v{ver_b.lstrip('v')}")
++        if ver_a and not ver_b:
++            snap = self._find_snapshot(ver_a)
++            patch = self.snapshots_dir / snap["version"] / "delta.patch"
++            return patch.read_text(encoding="utf-8") if patch.exists() else ""
++        # Compare HEAD snapshot vs working tree
++        head = manifest["head"]
++        fa = self._find_snapshot(head)["files"]
++        curr_files = self.collect_tracked_files()
++        delta = self.compute_file_delta(fa, curr_files)
++        chunks: list[str] = []
++        for path in sorted(set(delta["added"]) | set(delta["modified"]) | set(delta["removed"])):
++            old_bytes = self._read_object(fa[path]) if path in fa else b""
++            new_bytes = (self.root / path).read_bytes() if path in curr_files else b""
++            try:
++                old_lines = old_bytes.decode("utf-8").splitlines(keepends=True)
++                new_lines = new_bytes.decode("utf-8").splitlines(keepends=True)
++            except UnicodeDecodeError:
++                chunks.append(f"Binary files differ: {path}\n")
++                continue
++            chunks.extend(difflib.unified_diff(old_lines, new_lines, fromfile=f"v{head}/{path}", tofile=f"worktree/{path}"))
++        return "".join(chunks)
++
++    def rollback(self, target_version: str, force: bool = False) -> dict[str, Any]:
++        """Restore tracked files to the exact snapshot of target_version."""
++        st = self.status()
++        if st["dirty"] and not force:
++            raise RuntimeError("Working tree has uncommitted local changes; pass --force to overwrite.")
++        snap = self._find_snapshot(target_version)
++        curr_files = self.collect_tracked_files()
++
++        # Remove files added after target_version
++        removed = []
++        for rel in curr_files:
++            if rel not in snap["files"]:
++                (self.root / rel).unlink(missing_ok=True)
++                removed.append(rel)
++
++        # Restore all files in snapshot
++        restored = []
++        for rel, digest in snap["files"].items():
++            dest = self.root / rel
++            dest.parent.mkdir(parents=True, exist_ok=True)
++            data = self._read_object(digest)
++            if not dest.exists() or _sha256_bytes(dest.read_bytes()) != digest:
++                dest.write_bytes(data)
++                restored.append(rel)
++
++        self.version_file.write_text(snap["version"] + "\n", encoding="utf-8")
++        self._update_pyproject_version(snap["version"])
++        return {"rolled_back_to": snap["version"], "restored": restored, "removed": removed}
++
++    def log(self) -> list[dict[str, Any]]:
++        return self.load_manifest().get("versions", [])
++
++
++def _main(argv: list[str] | None = None) -> int:
++    parser = argparse.ArgumentParser(description="Incremental local versioning system for subsecond-cua")
++    sub = parser.add_subparsers(dest="cmd", required=True)
++
++    sub.add_parser("status", help="Show current version and pending file deltas")
++
++    p_bump = sub.add_parser("bump", help="Create an incremental local version snapshot")
++    p_bump.add_argument("--part", choices=["major", "minor", "patch", "init"], default="patch")
++    p_bump.add_argument("--version", dest="explicit_version", default=None)
++    p_bump.add_argument("--message", "-m", required=True)
++    p_bump.add_argument("--metrics", default=None, help="Optional JSON metrics file to attach & diff")
++    p_bump.add_argument("--commit", action="store_true")
++    p_bump.add_argument("--tag", action="store_true")
++
++    sub.add_parser("log", help="List all recorded incremental versions and metric deltas")
++
++    p_diff = sub.add_parser("diff", help="Show unified diff between versions or worktree")
++    p_diff.add_argument("ver_a", nargs="?")
++    p_diff.add_argument("ver_b", nargs="?")
++
++    p_rb = sub.add_parser("rollback", help="Restore tracked files to a previous snapshot")
++    p_rb.add_argument("version")
++    p_rb.add_argument("--force", action="store_true")
++
++    args = parser.parse_args(argv)
++    store = LocalVersionStore()
++
++    if args.cmd == "status":
++        print(json.dumps(store.status(), indent=2))
++    elif args.cmd == "bump":
++        snap = store.create_snapshot(
++            part=args.part,
++            message=args.message,
++            metrics_path=args.metrics,
++            explicit_version=args.explicit_version,
++            git_commit=args.commit,
++            git_tag=args.tag,
++        )
++        print(
++            f"Snapshot v{snap['version']} created "
++            f"(+{len(snap['delta']['added'])} ~{len(snap['delta']['modified'])} -{len(snap['delta']['removed'])}, "
++            f"{snap['new_objects_stored']} new blobs stored)"
++        )
++    elif args.cmd == "log":
++        for entry in store.log():
++            metrics_s = ""
++            if entry.get("metrics"):
++                metrics_s = " | " + ", ".join(f"{k}={v}" for k, v in list(entry["metrics"].items())[:4])
++            sha_s = f" [{entry['git_sha']}]" if entry.get("git_sha") else ""
++            print(
++                f"v{entry['version']:7s} {entry['timestamp']}{sha_s}  "
++                f"(+{entry['added']} ~{entry['modified']} -{entry['removed']})  {entry['message']}{metrics_s}"
++            )
++    elif args.cmd == "diff":
++        print(store.diff(args.ver_a, args.ver_b), end="")
++    elif args.cmd == "rollback":
++        res = store.rollback(args.version, force=args.force)
++        print(json.dumps(res, indent=2))
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(_main())
+--- v0.0.0/src/webrtc_bridge.py
++++ v0.1.0/src/webrtc_bridge.py
+@@ -0,0 +1,166 @@
++"""Real WebRTC (aiortc) screen + audio streaming bridge & loopback latency micro-benchmark.
++
++Compares direct local frame capture against WebRTC peer-connection VP8 video transport
++so architectural trade-offs are grounded in real measured numbers.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import fractions
++import time
++from typing import Any
++
++import av
++import numpy as np
++from aiortc import RTCPeerConnection, RTCSessionDescription, VideoStreamTrack
++
++from src.perception import FrameDiffGate, FrameSlot, FrameSnapshot
++from src.telemetry import summarize_series
++
++
++class SyntheticScreenTrack(VideoStreamTrack):
++    """Generates timestamped BGR frames encoding sender frame_id in the top-left 8x8 block."""
++
++    kind = "video"
++
++    def __init__(self, width: int = 768, height: int = 768, fps: int = 30) -> None:
++        super().__init__()
++        self.width = width
++        self.height = height
++        self.fps = fps
++        self._frame_idx = 0
++        self.send_timestamps_ns: dict[int, int] = {}
++        self._base = np.full((height, width, 3), 24, dtype=np.uint8)
++        self._base[200:300, 180:460] = (74, 163, 22)  # green button-like region
++
++    async def recv(self) -> av.VideoFrame:
++        pts, time_base = await self.next_timestamp()
++        self._frame_idx += 1
++        fid = self._frame_idx & 0xFF
++        frame_arr = self._base.copy()
++        # Embed sender sequence marker in top-left 32x32 block (survives VP8 lossy compression!)
++        # 8-bit marker encoded as 8 separate 16x16 high-contrast tiles (black=0, white=1)
++        for bit in range(8):
++            val = 240 if ((fid >> bit) & 1) else 15
++            x0 = (bit % 8) * 16
++            frame_arr[0:16, x0 : x0 + 16] = val
++        self.send_timestamps_ns[fid] = time.perf_counter_ns()
++        vf = av.VideoFrame.from_ndarray(frame_arr, format="bgr24")
++        vf.pts = pts
++        vf.time_base = time_base or fractions.Fraction(1, self.fps)
++        return vf
++
++
++def _decode_frame_marker(bgr: np.ndarray) -> int:
++    fid = 0
++    for bit in range(8):
++        x0 = (bit % 8) * 16
++        mean_luma = float(np.mean(bgr[4:12, x0 + 4 : x0 + 12]))
++        if mean_luma > 127.0:
++            fid |= 1 << bit
++    return fid
++
++
++class WebRTCCaptureBridge:
++    """Consumes an aiortc remote video track and feeds latest frames into a FrameSlot."""
++
++    def __init__(self, slot: FrameSlot) -> None:
++        self.slot = slot
++        self._diff = FrameDiffGate()
++        self.pc = RTCPeerConnection()
++        self._frame_id = 0
++        self._running = True
++        self._tasks: list[asyncio.Task[Any]] = []
++
++        @self.pc.on("track")
++        def on_track(track: Any) -> None:
++            if track.kind == "video":
++                self._tasks.append(asyncio.create_task(self._consume_video(track)))
++
++    async def _consume_video(self, track: Any) -> None:
++        while self._running:
++            try:
++                vf = await track.recv()
++            except Exception:
++                break
++            bgr = vf.to_ndarray(format="bgr24")
++            self._frame_id += 1
++            thumb = self._diff.make_thumb(bgr)
++            changed, ratio = self._diff.check(thumb)
++            h, w = bgr.shape[:2]
++            snap = FrameSnapshot(
++                frame_id=self._frame_id,
++                ts_mono_ns=time.perf_counter_ns(),
++                bgr_full=bgr,
++                bgr_thumb=thumb,
++                width=w,
++                height=h,
++                active_window_id="webrtc-stream",
++                win_rect=(0, 0, w, h),
++                diff_ratio=ratio,
++            )
++            self.slot.replace(snap, is_changed=changed)
++
++    async def accept_offer(self, sdp: str, sdp_type: str = "offer") -> dict[str, str]:
++        await self.pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=sdp_type))
++        answer = await self.pc.createAnswer()
++        await self.pc.setLocalDescription(answer)
++        return {"sdp": self.pc.localDescription.sdp, "type": self.pc.localDescription.type}
++
++    async def close(self) -> None:
++        self._running = False
++        for t in self._tasks:
++            t.cancel()
++        await self.pc.close()
++
++
++async def benchmark_webrtc_loopback(num_frames: int = 40, width: int = 768, height: int = 768) -> dict[str, Any]:
++    """Measure real local aiortc WebRTC VP8 encode -> ICE/DTLS/SRTP -> decode glass-to-frame latency."""
++    sender_pc = RTCPeerConnection()
++    receiver_pc = RTCPeerConnection()
++    track = SyntheticScreenTrack(width=width, height=height, fps=30)
++    sender_pc.addTrack(track)
++
++    latencies_ms: list[float] = []
++    done = asyncio.Event()
++
++    @receiver_pc.on("track")
++    def on_track(remote_track: Any) -> None:
++        async def reader() -> None:
++            warmup = 5
++            seen = 0
++            while len(latencies_ms) < num_frames:
++                vf = await remote_track.recv()
++                t_recv = time.perf_counter_ns()
++                bgr = vf.to_ndarray(format="bgr24")
++                fid = _decode_frame_marker(bgr)
++                t_send = track.send_timestamps_ns.get(fid)
++                seen += 1
++                if t_send and seen > warmup:
++                    lat_ms = (t_recv - t_send) / 1_000_000.0
++                    if 0.0 <= lat_ms < 5000.0:
++                        latencies_ms.append(round(lat_ms, 3))
++            done.set()
++
++        asyncio.create_task(reader())
++
++    offer = await sender_pc.createOffer()
++    await sender_pc.setLocalDescription(offer)
++    await receiver_pc.setRemoteDescription(sender_pc.localDescription)
++    answer = await receiver_pc.createAnswer()
++    await receiver_pc.setLocalDescription(answer)
++    await sender_pc.setRemoteDescription(receiver_pc.localDescription)
++
++    try:
++        await asyncio.wait_for(done.wait(), timeout=20.0)
++    finally:
++        await sender_pc.close()
++        await receiver_pc.close()
++
++    return {
++        "transport": "aiortc_webrtc_vp8_loopback",
++        "resolution": f"{width}x{height}",
++        "stats_ms": summarize_series(latencies_ms),
++        "raw_samples_ms": latencies_ms,
++    }
+--- v0.0.0/tests/test_dsl.py
++++ v0.1.0/tests/test_dsl.py
+@@ -0,0 +1,52 @@
++"""Unit tests for the compact Action DSL, streaming LineParser, JSON parser, and reflex matcher."""
++
++from __future__ import annotations
++
++from src.dsl import LineParser, match_reflex_command, parse_dsl_line, parse_json_actions
++
++
++def test_parse_dsl_lines() -> None:
++    c = parse_dsl_line("C 401 481 Deploy App")
++    assert c is not None and c.kind == "click" and c.x == 401 and c.y == 481 and c.label == "Deploy App"
++
++    d = parse_dsl_line("D 1200 -5 Clamped")
++    assert d is not None and d.kind == "double_click" and d.x == 1000 and d.y == 0
++
++    t = parse_dsl_line("T scogo")
++    assert t is not None and t.kind == "type" and t.text == "scogo"
++
++    k = parse_dsl_line("K ctrl+l")
++    assert k is not None and k.kind == "key" and k.key == "ctrl+l"
++
++    s = parse_dsl_line("S 500 400 -300")
++    assert s is not None and s.kind == "scroll" and s.dy == -300
++
++    assert parse_dsl_line("DONE") is not None and parse_dsl_line("DONE").kind == "done"
++    assert parse_dsl_line("# comment") is None
++    assert parse_dsl_line("```") is None
++
++
++def test_streaming_line_parser_emits_on_newline() -> None:
++    lp = LineParser()
++    assert lp.feed("C 50") == []
++    assert lp.feed("0 347 Work") == []
++    out = lp.feed("space\nT sco")
++    assert len(out) == 1
++    assert out[0].kind == "click" and out[0].x == 500 and out[0].y == 347
++    out2 = lp.feed("go\r\nC 401 481 Deploy\nDONE\n")
++    assert [a.kind for a in out2] == ["type", "click", "done"]
++    assert out2[0].text == "scogo"
++
++
++def test_json_baseline_parser() -> None:
++    raw = '```json\n{"analysis":"found","actions":[{"type":"click","x":350,"y":500,"label":"Deploy"},{"type":"type","text":"scogo"}]}\n```'
++    acts = parse_json_actions(raw)
++    assert len(acts) == 2
++    assert acts[0].kind == "click" and acts[0].x == 350 and acts[0].y == 500
++    assert acts[1].kind == "type" and acts[1].text == "scogo"
++
++
++def test_reflex_matcher_anchored() -> None:
++    assert match_reflex_command("scroll down").kind == "scroll"
++    assert match_reflex_command("press enter").key == "enter"
++    assert match_reflex_command("click the green deploy button") is None
+--- v0.0.0/tests/test_gemini_client.py
++++ v0.1.0/tests/test_gemini_client.py
+@@ -0,0 +1,34 @@
++"""Unit tests for native Gemini payload formatting, SSE parsing, and usageMetadata extraction."""
++
++from __future__ import annotations
++
++from src.config import AblationConfig, ProviderConfig
++from src.llm_client import StreamMetrics, UnifiedVLMClient, _extract_gemini_text, _populate_gemini_usage
++
++
++def test_gemini_body_includes_media_resolution_in_r3_plus() -> None:
++    pc = ProviderConfig(provider="gemini", model="gemini-3.5-flash-lite")
++    c0 = UnifiedVLMClient(pc, AblationConfig.for_rung("R0"))
++    b0 = c0._build_gemini_body("Click deploy", "AAAA", "image/png")
++    assert "mediaResolution" not in b0["generationConfig"]
++    assert b0["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
++
++    c7 = UnifiedVLMClient(pc, AblationConfig.for_rung("R7"))
++    b7 = c7._build_gemini_body("Click deploy", "BBBB", "image/jpeg")
++    assert b7["generationConfig"]["mediaResolution"] == "MEDIA_RESOLUTION_LOW"
++    assert b7["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
++    assert "DSL" in b7["system_instruction"]["parts"][0]["text"]
++
++
++def test_gemini_text_and_usage_extraction() -> None:
++    chunk = {
++        "candidates": [{"content": {"parts": [{"text": "thinking...", "thought": True}, {"text": "C 325 521 Deploy\n"}]}}],
++        "usageMetadata": {"promptTokenCount": 312, "candidatesTokenCount": 14, "cachedContentTokenCount": 128, "thoughtsTokenCount": 0},
++    }
++    assert _extract_gemini_text(chunk) == "C 325 521 Deploy\n"
++    m = StreamMetrics()
++    _populate_gemini_usage(m, chunk["usageMetadata"])
++    assert m.prompt_tokens == 312
++    assert m.completion_tokens == 14
++    assert m.cached_tokens == 128
++    assert m.thoughts_tokens == 0
+--- v0.0.0/tests/test_perception.py
++++ v0.1.0/tests/test_perception.py
+@@ -0,0 +1,49 @@
++"""Unit tests for FrameSlot overwrite backpressure and FrameDiffGate blinking-cursor immunity."""
++
++from __future__ import annotations
++
++import numpy as np
++
++from src.perception import FrameDiffGate, FrameSlot, FrameSnapshot, map_norm_to_screen
++
++
++def test_frame_slot_drops_intermediate_frames() -> None:
++    slot = FrameSlot()
++    dummy = np.zeros((10, 10, 3), dtype=np.uint8)
++    for i in range(1, 6):
++        snap = FrameSnapshot(frame_id=i, ts_mono_ns=i * 1000, bgr_full=dummy, bgr_thumb=dummy[:, :, 0], width=10, height=10)
++        slot.replace(snap)
++    latest = slot.get(mark_consumed=True)
++    assert latest is not None and latest.frame_id == 5
++    st = slot.stats()
++    assert st["captured"] == 5
++    assert st["dropped"] == 4
++
++
++def test_diff_gate_ignores_blinking_cursor_and_detects_modal() -> None:
++    gate = FrameDiffGate()
++    base = np.full((720, 1280, 3), 24, dtype=np.uint8)
++    t0 = gate.make_thumb(base)
++    changed0, _ = gate.check(t0)
++    assert changed0 is True
++
++    # Simulate 3x24px blinking cursor -> < 0.02% of pixels, MUST be ignored!
++    cursor_frame = base.copy()
++    cursor_frame[200:224, 300:303] = (240, 200, 50)
++    t_cursor = gate.make_thumb(cursor_frame)
++    changed_c, ratio_c = gate.check(t_cursor)
++    assert changed_c is False
++    assert ratio_c < 0.015
++
++    # Simulate modal popup -> large area changes, MUST trigger!
++    modal_frame = base.copy()
++    modal_frame[150:550, 300:980] = (30, 30, 200)
++    t_modal = gate.make_thumb(modal_frame)
++    changed_m, ratio_m = gate.check(t_modal)
++    assert changed_m is True
++    assert ratio_m > 0.15
++
++
++def test_map_norm_to_screen() -> None:
++    assert map_norm_to_screen(500, 500, (100, 50, 1000, 500)) == (600, 300)
++    assert map_norm_to_screen(0, 1000, (0, 0, 1280, 720)) == (0, 720)
+--- v0.0.0/tests/test_telemetry.py
++++ v0.1.0/tests/test_telemetry.py
+@@ -0,0 +1,46 @@
++"""Unit tests for 6-clock telemetry and percentile helpers."""
++
++from __future__ import annotations
++
++from pathlib import Path
++
++from src.telemetry import JSONLWriter, TraceContext, percentile, read_jsonl, summarize_series
++
++
++def test_trace_context_six_clocks() -> None:
++    tr = TraceContext(trial_id="t1", rung="R7", scenario="S1", model="m", provider="mock")
++    tr.t_trigger_ns = 1_000_000_000
++    tr.t_capture_start_ns = 1_000_000_000
++    tr.t_capture_end_ns = 1_004_000_000
++    tr.t_encode_end_ns = 1_007_000_000
++    tr.t_req_send_ns = 1_007_000_000
++    tr.t_first_byte_ns = 1_257_000_000
++    tr.t_first_cmd_ns = 1_297_000_000
++    tr.t_stream_end_ns = 1_310_000_000
++    tr.t_stale_start_ns = 1_297_000_000
++    tr.t_stale_end_ns = 1_299_000_000
++    tr.t_exec_start_ns = 1_299_000_000
++    tr.t_exec_end_ns = 1_312_000_000
++    tr.finalize_clocks()
++
++    assert tr.capture_ms == 4.0
++    assert tr.encode_ms == 3.0
++    assert tr.observation_ms == 7.0
++    assert tr.transport_ttft_ms == 250.0
++    assert tr.stream_parse_ms == 40.0
++    assert tr.staleness_check_ms == 2.0
++    assert tr.os_exec_ms == 13.0
++    assert tr.glass_to_action_ms == 312.0
++
++
++def test_jsonl_roundtrip_and_percentiles(tmp_path: Path) -> None:
++    p = tmp_path / "run.jsonl"
++    w = JSONLWriter(p)
++    for i in range(1, 101):
++        w.append({"i": i, "ms": float(i * 10)})
++    rows = read_jsonl(p)
++    assert len(rows) == 100
++    stats = summarize_series(r["ms"] for r in rows)
++    assert stats["n"] == 100
++    assert stats["p50"] == 505.0
++    assert percentile([10, 20, 30], 50) == 20.0
+--- v0.0.0/tests/test_versioning.py
++++ v0.1.0/tests/test_versioning.py
+@@ -0,0 +1,72 @@
++"""Unit tests for the incremental local versioning system."""
++
++from __future__ import annotations
++
++import json
++from pathlib import Path
++
++import pytest
++
++from src.versioning import LocalVersionStore
++
++
++def _seed_repo(tmp_path: Path) -> Path:
++    (tmp_path / "src").mkdir(parents=True)
++    (tmp_path / "VERSION").write_text("0.1.0\n", encoding="utf-8")
++    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "0.1.0"\n', encoding="utf-8")
++    (tmp_path / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
++    return tmp_path
++
++
++def test_incremental_snapshots_deduplicate_and_diff(tmp_path: Path) -> None:
++    repo = _seed_repo(tmp_path)
++    store = LocalVersionStore(repo)
++
++    m1 = repo / "m1.json"
++    m1.write_text(json.dumps({"r7_p50_ms": 920.0, "s1_click_accuracy_pct": 95.0}), encoding="utf-8")
++    s1 = store.create_snapshot(part="init", message="initial scaffold", metrics_path=m1)
++    assert s1["version"] == "0.1.0"
++    assert s1["new_objects_stored"] == 2  # pyproject.toml + src/app.py
++
++    # Modify only app.py -> pyproject.toml is deduplicated (0 extra blob for it!)
++    (repo / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
++    m2 = repo / "m2.json"
++    m2.write_text(json.dumps({"r7_p50_ms": 610.0, "s1_click_accuracy_pct": 100.0}), encoding="utf-8")
++    s2 = store.create_snapshot(part="minor", message="optimize pipeline", metrics_path=m2)
++    assert s2["version"] == "0.2.0"
++    assert s2["parent"] == "0.1.0"
++    assert s2["delta"]["modified"] == ["pyproject.toml", "src/app.py"]
++    assert s2["metric_deltas"]["r7_p50_ms"] == -310.0
++    assert s2["metric_deltas"]["s1_click_accuracy_pct"] == 5.0
++
++    # Unified diff contains the exact change
++    diff = store.diff("0.1.0", "0.2.0")
++    assert "-VALUE = 1" in diff
++    assert "+VALUE = 2" in diff
++
++
++def test_rollback_restores_exact_state(tmp_path: Path) -> None:
++    repo = _seed_repo(tmp_path)
++    store = LocalVersionStore(repo)
++    store.create_snapshot(part="init", message="v0.1.0")
++
++    (repo / "src" / "app.py").write_text("VALUE = 99\n", encoding="utf-8")
++    (repo / "src" / "extra.py").write_text("EXTRA = True\n", encoding="utf-8")
++    store.create_snapshot(part="patch", message="v0.1.1")
++
++    res = store.rollback("0.1.0")
++    assert res["rolled_back_to"] == "0.1.0"
++    assert (repo / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"
++    assert not (repo / "src" / "extra.py").exists()
++    assert (repo / "VERSION").read_text(encoding="utf-8").strip() == "0.1.0"
++
++
++def test_rollback_refuses_dirty_tree_without_force(tmp_path: Path) -> None:
++    repo = _seed_repo(tmp_path)
++    store = LocalVersionStore(repo)
++    store.create_snapshot(part="init", message="v0.1.0")
++    (repo / "src" / "app.py").write_text("DIRTY = True\n", encoding="utf-8")
++    with pytest.raises(RuntimeError):
++        store.rollback("0.1.0")
++    store.rollback("0.1.0", force=True)
++    assert (repo / "src" / "app.py").read_text(encoding="utf-8") == "VALUE = 1\n"
