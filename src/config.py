@@ -12,12 +12,12 @@ RungName = Literal["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
 
 # Pinned model snapshots — identical across R0..R7 for fair ablation!
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-3.5-flash-lite",
+    "gemini": "gemini-3.1-flash-lite-preview",
     "groq": "qwen/qwen3.8-27b",
     "openrouter": "google/gemini-3.1-flash-lite",
     "cloudflare": "@cf/meta/llama-4-scout-17b-16e-instruct",
     "openai_compat": "default",
-    "mock": "mock/gemini-3.5-flash-lite-sim",
+    "mock": "mock/gemini-3.1-flash-lite-sim",
 }
 
 # Approximate list pricing ($ per 1M tokens) for cost-burn telemetry estimation.
@@ -74,21 +74,10 @@ SYSTEM_PROMPT_BASE = (
 )
 
 SYSTEM_PROMPT_OPT = (
-    "You are a sub-second GUI action planner. Coordinates are normalized integers 0..1000 "
-    "(x: left=0..right=1000, y: top=0..bottom=1000).\n"
-    "Output ONLY newline-delimited commands using this exact DSL (no markdown, no explanation):\n"
-    "C <x> <y> <label>   # left click center of element\n"
-    "D <x> <y> <label>   # double click\n"
-    "R <x> <y> <label>   # right click\n"
-    "T <text>            # type literal text\n"
-    "K <combo>           # key/hotkey e.g. enter or ctrl+l\n"
-    "S <x> <y> <dy>      # scroll at (x,y)\n"
-    "W <ms>              # wait milliseconds\n"
-    "DONE                # end of plan\n"
-    "Examples:\n"
-    "User: Click Submit ->\nC 401 481 Submit\nDONE\n"
-    "User: Click workspace name input, type scogo, click DEPLOY APP ->\n"
-    "C 500 347 WorkspaceInput\nT scogo\nC 401 481 DeployApp\nDONE"
+    "GUI action planner. Coords 0..1000 (x:left..right, y:top..bottom). "
+    "Reply ONLY with DSL lines (no markdown):\n"
+    "C <x> <y> <label>\nT <text>\nK <key>\nS <x> <y> <dy>\nDONE\n"
+    "Ex: C 500 347 Input\nT scogo\nC 401 481 Deploy\nDONE"
 )
 
 

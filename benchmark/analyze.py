@@ -236,9 +236,17 @@ def _chart_waterfall(stats: dict[str, Any], out: Path) -> None:
     ax.set_yticklabels(["R0 Baseline\n(Sequential)" if k == "R0" else "R7 Concurrent\n(Optimized)" for k in keys], fontweight="bold")
     ax.set_xlabel("Median Stage Latency (ms)")
     ax.set_title("Stage-by-Stage Latency Waterfall (p50): Where Every Millisecond Went", fontsize=12, fontweight="bold")
-    ax.legend(loc="lower right", facecolor=PALETTE["panel"], edgecolor=PALETTE["grid"], labelcolor=PALETTE["text"], ncol=3, fontsize=8)
+    ax.legend(
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.22),
+        facecolor=PALETTE["panel"],
+        edgecolor=PALETTE["grid"],
+        labelcolor=PALETTE["text"],
+        ncol=3,
+        fontsize=8.5,
+    )
     ax.set_xlim(0, max(left) * 1.18 + 100)
-    plt.tight_layout()
+    fig.tight_layout(rect=[0, 0.08, 1, 1])
     fig.savefig(out)
     plt.close(fig)
 
@@ -319,7 +327,7 @@ def _chart_hard_problems(s2: dict[str, Any], s3: dict[str, Any], s4: dict[str, A
     ax.set_title("S6 3-Step Form: Streaming Partial Execution", fontweight="bold")
 
     plt.suptitle("Empirical Verification of All 4 Hard Computer-Use Problems", color=PALETTE["text"], fontsize=13, fontweight="bold")
-    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    fig.subplots_adjust(left=0.08, right=0.97, top=0.88, bottom=0.09, hspace=0.44, wspace=0.22)
     fig.savefig(out)
     plt.close(fig)
 
@@ -360,9 +368,31 @@ def _chart_tradeoffs(to: dict[str, Any], out: Path) -> None:
         xs = [p["kb"] for p in pareto]
         ys = [p["encode_ms"]["p50"] for p in pareto]
         cs = [PALETTE["green"] if "LOW_RES" in p["label"] else PALETTE["blue"] if p["fmt"] == "jpeg" else PALETTE["red"] for p in pareto]
-        ax1.scatter(xs, ys, c=cs, s=110, edgecolors="white", linewidth=0.8)
-        for p, x, y in zip(pareto, xs, ys):
-            ax1.annotate(p["label"].replace(" (default)", ""), (x, y), xytext=(6, 4), textcoords="offset points", color=PALETTE["text"], fontsize=7.5)
+        ax1.scatter(xs, ys, c=cs, s=110, edgecolors="white", linewidth=0.8, zorder=4)
+        offsets = [
+            (-52, 16),   # 1280x720 PNG
+            (-24, 18),   # 768x768 PNG
+            (18, 22),    # 1280x720 JPEG Q85
+            (16, 6),     # 1280x720 JPEG Q72
+            (22, 34),    # 768x768 JPEG Q72 (default)
+            (16, -12),   # 768x768 JPEG Q72 + LOW_RES
+            (4, 16),     # 512x512 JPEG Q72 + LOW_RES
+            (10, -4),    # 768x768 WebP Q72
+        ]
+        for idx, (p, x, y) in enumerate(zip(pareto, xs, ys)):
+            dx, dy = offsets[idx % len(offsets)]
+            short = p["label"].replace(" (default)", "").replace(" + LOW_RES", " (LOW)")
+            ax1.annotate(
+                short,
+                (x, y),
+                xytext=(dx, dy),
+                textcoords="offset points",
+                color=PALETTE["text"],
+                fontsize=7.2,
+                arrowprops=dict(arrowstyle="-", color=PALETTE["muted"], lw=0.6, alpha=0.8),
+            )
+        ax1.set_ylim(-5, max(ys) * 1.18)
+        ax1.set_xlim(0, max(xs) * 1.15)
         ax1.set_xlabel("Payload Size (KB)")
         ax1.set_ylabel("CPU Encode Time p50 (ms)")
         ax1.set_title("Format & Resolution Encode Pareto", fontweight="bold")
@@ -382,7 +412,7 @@ def _chart_tradeoffs(to: dict[str, Any], out: Path) -> None:
     ax2.set_title("Local Subsystem & Capture Transport Costs", fontweight="bold")
 
     plt.suptitle("Measured Architectural Trade-Offs (Local Micro-Benchmarks)", color=PALETTE["text"], fontsize=13, fontweight="bold")
-    plt.tight_layout()
+    fig.subplots_adjust(left=0.07, right=0.97, top=0.84, bottom=0.15, wspace=0.20)
     fig.savefig(out)
     plt.close(fig)
 

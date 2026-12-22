@@ -303,22 +303,28 @@ async def run_benchmark(args: argparse.Namespace) -> None:
                         seed = 42 + i
                         pair = ("R0", "R7") if i % 2 == 0 else ("R7", "R0")
                         for r in pair:
-                            await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
-                            st = await page.evaluate("() => window.__TESTBED_API__.getState()")
-                            dep = st["targets"]["DEPLOY_APP"]
-                            if mock:
-                                mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
-                            if r == "R0":
-                                tr = await baseline_agent.run_once(
-                                    "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R0", "S1", seed=seed, target_rect=dep
-                                )
-                            else:
-                                ag = agents["R7"]
-                                ag.client.clear_history()
-                                pre, _ = await ag.observe_once()
-                                tr = await ag.run_trial(
-                                    "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R7", "S1", seed=seed, target_rect=dep, pre_observed=pre
-                                )
+                            for attempt in range(3):
+                                await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
+                                st = await page.evaluate("() => window.__TESTBED_API__.getState()")
+                                dep = st["targets"]["DEPLOY_APP"]
+                                if mock:
+                                    mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
+                                if r == "R0":
+                                    tr = await baseline_agent.run_once(
+                                        "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R0", "S1", seed=seed, target_rect=dep
+                                    )
+                                else:
+                                    ag = agents["R7"]
+                                    ag.client.clear_history()
+                                    pre, _ = await ag.observe_once()
+                                    tr = await ag.run_trial(
+                                        "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R7", "S1", seed=seed, target_rect=dep, pre_observed=pre
+                                    )
+                                if tr.outcome in ("http_429", "http_503") and mode == "live" and attempt < 2:
+                                    print(f"  [RETRY] {tr.trial_id} got {tr.outcome}, backing off 15s (outside timing)...")
+                                    await asyncio.sleep(15.0)
+                                    continue
+                                break
                             writer_s1.append(tr)
                             print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} err={tr.pixel_error_px} tok={tr.prompt_tokens}/{tr.completion_tokens} outcome={tr.outcome}")
                             await _pace_between_trials(provider_cfg, mode, pace_s)
@@ -328,16 +334,22 @@ async def run_benchmark(args: argparse.Namespace) -> None:
                     ag = agents[r]
                     for i in range(args.trials):
                         seed = 100 + i
-                        await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
-                        st = await page.evaluate("() => window.__TESTBED_API__.getState()")
-                        dep = st["targets"]["DEPLOY_APP"]
-                        if mock:
-                            mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
-                        ag.client.clear_history()
-                        pre, _ = await ag.observe_once() if ag.ablation.use_frame_slot else (None, False)
-                        tr = await ag.run_trial(
-                            "Click the green DEPLOY APP button.", f"s1-{r}-{i:02d}", "S1", seed=seed, target_rect=dep, pre_observed=pre
-                        )
+                        for attempt in range(3):
+                            await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
+                            st = await page.evaluate("() => window.__TESTBED_API__.getState()")
+                            dep = st["targets"]["DEPLOY_APP"]
+                            if mock:
+                                mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
+                            ag.client.clear_history()
+                            pre, _ = await ag.observe_once() if ag.ablation.use_frame_slot else (None, False)
+                            tr = await ag.run_trial(
+                                "Click the green DEPLOY APP button.", f"s1-{r}-{i:02d}", "S1", seed=seed, target_rect=dep, pre_observed=pre
+                            )
+                            if tr.outcome in ("http_429", "http_503") and mode == "live" and attempt < 2:
+                                print(f"  [RETRY] {tr.trial_id} got {tr.outcome}, backing off 15s (outside timing)...")
+                                await asyncio.sleep(15.0)
+                                continue
+                            break
                         writer_s1.append(tr)
                         print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} tok={tr.prompt_tokens}/{tr.completion_tokens}")
                         await _pace_between_trials(provider_cfg, mode, pace_s)

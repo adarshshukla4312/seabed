@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "head": "0.3.0",
+  "head": "1.0.0",
   "versions": [
     {
       "version": "0.1.0",
@@ -38,6 +38,32 @@
       "removed": 0,
       "new_objects": 8,
       "metrics": {},
+      "metric_deltas": {},
+      "git_sha": "45142bc"
+    },
+    {
+      "version": "1.0.0",
+      "parent": "0.3.0",
+      "timestamp": "2026-12-22T22:27:21+00:00",
+      "message": "v1.0.0: Verified live dual-provider benchmarks (Groq R7 529ms p50 / 701ms p95; Gemini 3.1 R0-R7 ablation + 60s idle /bin/bash + barge-in 0.043ms), charts, demo dashboard/HUD/video & README",
+      "added": 1,
+      "modified": 6,
+      "removed": 0,
+      "new_objects": 7,
+      "metrics": {
+        "r0_p50_ms": 1227.298,
+        "r7_p50_ms": 884.344,
+        "r7_p95_ms": 1973.784,
+        "r7_voice_p50_ms": 841.72,
+        "speedup_x": 1.39,
+        "latency_reduction_pct": 27.9,
+        "s1_click_accuracy_pct": 100.0,
+        "s3_stale_rejection_pct": 100.0,
+        "s4_bargein_cancel_p50_ms": 0.043,
+        "s4_orphan_clicks": 0,
+        "s5_idle_calls": 0,
+        "s5_idle_cost_per_hr": 0.0
+      },
       "metric_deltas": {},
       "git_sha": ""
     }

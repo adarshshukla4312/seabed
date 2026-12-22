@@ -1,0 +1,276 @@
+{
+  "direct_capture_ms": {
+    "n": 30,
+    "p50": 26.221,
+    "p95": 27.831,
+    "p99": 28.759,
+    "min": 22.955,
+    "max": 29.133,
+    "mean": 26.258
+  },
+  "encode_pareto": [
+    {
+      "label": "1280x720 PNG",
+      "fmt": "png",
+      "resolution": "1280x720",
+      "bytes": 178255,
+      "kb": 174.08,
+      "encode_ms": {
+        "n": 25,
+        "p50": 14.81,
+        "p95": 15.14,
+        "p99": 15.432,
+        "min": 14.68,
+        "max": 15.524,
+        "mean": 14.871
+      },
+      "prompt_tokens_est": 1194
+    },
+    {
+      "label": "768x768 PNG",
+      "fmt": "png",
+      "resolution": "768x768",
+      "bytes": 129171,
+      "kb": 126.14,
+      "encode_ms": {
+        "n": 25,
+        "p50": 10.593,
+        "p95": 10.885,
+        "p99": 11.356,
+        "min": 10.48,
+        "max": 11.492,
+        "mean": 10.637
+      },
+      "prompt_tokens_est": 1145
+    },
+    {
+      "label": "1280x720 JPEG Q85",
+      "fmt": "jpeg",
+      "resolution": "1280x720",
+      "bytes": 47865,
+      "kb": 46.74,
+      "encode_ms": {
+        "n": 25,
+        "p50": 3.074,
+        "p95": 3.156,
+        "p99": 3.276,
+        "min": 3.001,
+        "max": 3.312,
+        "mean": 3.08
+      },
+      "prompt_tokens_est": 1145
+    },
+    {
+      "label": "1280x720 JPEG Q72",
+      "fmt": "jpeg",
+      "resolution": "1280x720",
+      "bytes": 40119,
+      "kb": 39.18,
+      "encode_ms": {
+        "n": 25,
+        "p50": 3.049,
+        "p95": 3.106,
+        "p99": 3.123,
+        "min": 2.99,
+        "max": 3.129,
+        "mean": 3.046
+      },
+      "prompt_tokens_est": 1145
+    },
+    {
+      "label": "768x768 JPEG Q72 (default)",
+      "fmt": "jpeg",
+      "resolution": "768x768",
+      "bytes": 26573,
+      "kb": 25.95,
+      "encode_ms": {
+        "n": 25,
+        "p50": 2.643,
+        "p95": 2.703,
+        "p99": 2.723,
+        "min": 2.542,
+        "max": 2.728,
+        "mean": 2.634
+      },
+      "prompt_tokens_est": 1145
+    },
+    {
+      "label": "768x768 JPEG Q72 + LOW_RES",
+      "fmt": "jpeg",
+      "resolution": "768x768",
+      "bytes": 26573,
+      "kb": 25.95,
+      "encode_ms": {
+        "n": 25,
+        "p50": 2.632,
+        "p95": 2.691,
+        "p99": 2.751,
+        "min": 2.557,
+        "max": 2.768,
+        "mean": 2.633
+      },
+      "prompt_tokens_est": 312
+    },
+    {
+      "label": "512x512 JPEG Q72 + LOW_RES",
+      "fmt": "jpeg",
+      "resolution": "512x512",
+      "bytes": 14489,
+      "kb": 14.15,
+      "encode_ms": {
+        "n": 25,
+        "p50": 1.229,
+        "p95": 1.314,
+        "p99": 1.339,
+        "min": 1.189,
+        "max": 1.345,
+        "mean": 1.238
+      },
+      "prompt_tokens_est": 312
+    },
+    {
+      "label": "768x768 WebP Q72",
+      "fmt": "webp",
+      "resolution": "768x768",
+      "bytes": 9678,
+      "kb": 9.45,
+      "encode_ms": {
+        "n": 25,
+        "p50": 42.794,
+        "p95": 43.271,
+        "p99": 43.353,
+        "min": 42.544,
+        "max": 43.371,
+        "mean": 42.864
+      },
+      "prompt_tokens_est": 1145
+    }
+  ],
+  "staleness_check_ms": {
+    "n": 200,
+    "p50": 0.06,
+    "p95": 0.113,
+    "p99": 0.125,
+    "min": 0.057,
+    "max": 0.442,
+    "mean": 0.068
+  },
+  "diff_gate_ms": {
+    "n": 200,
+    "p50": 1.624,
+    "p95": 3.679,
+    "p99": 3.717,
+    "min": 1.532,
+    "max": 4.169,
+    "mean": 1.771
+  },
+  "webrtc_loopback": {
+    "transport": "aiortc_webrtc_vp8_loopback",
+    "resolution": "768x768",
+    "stats_ms": {
+      "n": 40,
+      "p50": 6.829,
+      "p95": 7.63,
+      "p99": 8.224,
+      "min": 6.209,
+      "max": 8.58,
+      "mean": 6.914
+    },
+    "raw_samples_ms": [
+      6.491,
+      8.58,
+      7.509,
+      7.628,
+      7.275,
+      6.989,
+      7.453,
+      6.54,
+      6.751,
+      6.663,
+      7.126,
+      6.737,
+      6.401,
+      6.573,
+      6.513,
+      7.163,
+      7.052,
+      6.55,
+      6.451,
+      6.663,
+      6.336,
+      6.687,
+      6.966,
+      6.732,
+      6.45,
+      6.754,
+      6.715,
+      7.278,
+      7.474,
+      6.293,
+      7.037,
+      7.242,
+      6.903,
+      7.123,
+      7.015,
+      6.948,
+      6.209,
+      7.667,
+      6.916,
+      6.727
+    ]
+  },
+  "audio_cpu": {
+    "silero_vad_chunk_ms": {
+      "n": 112,
+      "p50": 0.365,
+      "p95": 0.674,
+      "p99": 1.273,
+      "min": 0.308,
+      "max": 1.446,
+      "mean": 0.403
+    },
+    "moonshine_medium_offline_ms": {
+      "n": 5,
+      "p50": 407.177,
+      "p95": 438.136,
+      "p99": 442.204,
+      "min": 392.39,
+      "max": 443.221,
+      "mean": 411.841
+    },
+    "moonshine_medium_transcript": "Click the deploy app button",
+    "moonshine_streaming_final_ms": 452.747,
+    "moonshine_streaming_events": [
+      {
+        "kind": "vad_start",
+        "text": "",
+        "lat_ms": 0.0
+      },
+      {
+        "kind": "partial",
+        "text": "Lately.",
+        "lat_ms": 2.232
+      },
+      {
+        "kind": "partial",
+        "text": "Lick the dip line",
+        "lat_ms": 4.102
+      },
+      {
+        "kind": "partial",
+        "text": "Lick the deploy app bar.",
+        "lat_ms": 5.948
+      },
+      {
+        "kind": "vad_end",
+        "text": "Lick the deploy app bar.",
+        "lat_ms": 0.0
+      },
+      {
+        "kind": "final",
+        "text": "This is the end of the video.",
+        "lat_ms": 452.747
+      }
+    ]
+  }
+}

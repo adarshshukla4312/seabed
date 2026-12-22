@@ -140,13 +140,14 @@ class ConcurrentAgent:
         b64, nbytes, enc_ms = snap.get_png_b64()
         return b64, "image/png", nbytes, enc_ms
 
-    async def observe_once(self) -> tuple[FrameSnapshot, bool]:
+    async def observe_once(self, pre_encode: bool | None = None) -> tuple[FrameSnapshot, bool]:
         self._frame_counter += 1
         fmt = "jpeg" if self.ablation.use_jpeg_crop else "png"
         snap = await self.capture.grab_frame(self._frame_counter, fmt=fmt)
         changed, ratio = self.diff_gate.check(snap.bgr_thumb)
         snap.diff_ratio = ratio
-        if self.ablation.pre_encode_on_observe:
+        do_encode = self.ablation.pre_encode_on_observe if pre_encode is None else pre_encode
+        if do_encode:
             # Pre-encode off the voice critical path so t_capture=0ms & t_encode=0ms at trigger!
             self._encode_snapshot(snap)
         self.state.latest_frame.replace(snap, is_changed=changed)
@@ -293,11 +294,18 @@ class ConcurrentAgent:
                 act = env.action
                 if self.ablation.enable_staleness_guard and act.kind in ("click", "double_click", "right_click"):
                     tr.t_stale_start_ns = now_ns()
-                    fresh, _ = await self.observe_once()
+                    # Prefer fresh background FrameSlot frame (<=33ms old, 0ms wait) when available;
+                    # otherwise grab fresh pixels directly (no JPEG re-encode).
+                    slot_snap = self.state.latest_frame.get()
+                    if slot_snap is not None and slot_snap.frame_id != env.source_frame.frame_id and slot_snap.age_ms() <= 33.0:
+                        fresh = slot_snap
+                    else:
+                        fresh, _ = await self.observe_once(pre_encode=False)
                     verdict = check_click_freshness(env.source_frame, fresh, act.x, act.y)
                     tr.staleness_check_ms = round(tr.staleness_check_ms + verdict.check_ms, 3)
                     tr.extra["staleness_tier"] = verdict.tier_triggered
                     tr.extra["roi_mad"] = verdict.roi_mad
+                    tr.extra["staleness_cpu_ms"] = verdict.check_ms
                     if verdict.safe:
                         px, py = map_norm_to_screen(act.x, act.y, fresh.win_rect)
                         ok3, reason3 = await check_dom_label_tier3(self.capture.page, px, py, act.label)
@@ -311,6 +319,7 @@ class ConcurrentAgent:
                         verdict_safe = False
                         tr.extra["staleness_reason"] = verdict.reason
                     tr.t_stale_end_ns = now_ns()
+                    tr.extra["staleness_wall_ms"] = ns_to_ms(tr.t_stale_end_ns - tr.t_stale_start_ns)
                     if not verdict_safe:
                         tr.stale_aborted = True
                         tr.outcome = "stale_abort"

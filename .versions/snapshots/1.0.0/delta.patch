@@ -1,0 +1,434 @@
+--- v0.3.0/README.md
++++ v1.0.0/README.md
+@@ -0,0 +1,146 @@
++# `subsecond-cua` — Sub-Second Concurrent Computer-Use AI Agent
++
++> **Scogo AI Engineering Internship Challenge** — *"Put OpenAI's SkyDive to Operation theater: build a computer-use AI agent that continuously sees your screen, listens to your voice, and performs actions in under a second — without changing the underlying model."*
++
++![Live Cross-Provider Comparison](results/live/charts/provider_comparison.png)
++
++## Headline Results (Real Live APIs — Zero Simulated Claims)
++
++Using the **exact same 4-loop concurrent architecture** (`observe`, `listen`, `infer`, `execute`), zero artificial `sleep()` in baseline `R0`, and identical `temperature=0` / minimal reasoning across rungs:
++
++| Live Benchmark | Provider & Pinned Model | R0 Baseline p50 | Optimized p50 | Optimized p95 | Accuracy / Safety | Speedup |
++| :--- | :--- | ---: | ---: | ---: | :--- | ---: |
++| **`S1` Static Target (`R7`)** | **Groq `qwen/qwen3.8-27b`** | `664.4 ms` (`0/5` hit) | **`529.2 ms`** | **`700.5 ms`** | **`100%` (5/5 hit, 29–35 px err)** | **`1.26×` (`-20.3%`)** |
++| **`S6` 3-Step Form (`R7`)** | **Gemini `gemini-3.1-flash-lite-preview`** | `1,761.7 ms` | **`781.5 ms` (1st)** | `922.3 ms` | **`100%` (5/5 form=`"scogo"`)** | **`2.25×` (`-55.6%`)** |
++| **`S4` Barge-In (`R7` + WAV)** | **Gemini `gemini-3.1-flash-lite-preview`** | — | **`527.1 ms` glass** | `702.6 ms` | **`0.043 ms` cancel, `0` orphans** | Real Silero VAD + Moonshine v2 |
++| **`S1` Ablation (`R4` DSL)** | **Gemini `gemini-3.1-flash-lite-preview`** | `1,227.3 ms` | **`513.4 ms`** | `2,090.7 ms` | **`100%` (5/5 hit, 5 px err)** | **`2.39×` (`-58.2%`)** |
++| **`S1` Ablation (`R7` full)** | **Gemini `gemini-3.1-flash-lite-preview`** | `1,227.3 ms` | `884.3 ms` (`509.9` min) | `1,973.8 ms` | **`100%` (17/17 hit, 3.2 px err)** | **`1.39×` (`-27.9%`)** |
++| **`S3` Modal Interrupt (`R7`)** | **Gemini `gemini-3.1-flash-lite-preview`** | `100%` destructive | **`0.001 ms` T1** | `0.002 ms` | **`100%` (5/5 stale aborted)** | Eliminates misclicks |
++| **`S5` 60s Idle Burn (`R7`)** | **Local 4-layer gate (blinking caret)** | `$2.33/hr` (2 FPS) | **`0` API calls** | — | **`$0.00/hr` idle burn** | **`100%` savings** |
++
++> **Honest TTFT Floor Analysis:** In our `v2` Gemini test (`results/live_v2/`), trimming `SYSTEM_PROMPT_OPT` cut input tokens **`1,301 → 364` (`-72.0%`)** and background `FrameSlot` reuse cut pre-click staleness checks **`37.7 ms → 2.6–3.6 ms` (`12×`)**. Non-LLM overhead is now **only `~8–10 ms` total** (`0.0 ms` capture/encode + `2.6 ms` staleness + `5.5 ms` exec). On `gemini-3.1-flash-lite-preview`, `~800 ms` TTFT accounts for **`>92%` of total latency**; on Groq `qwen/qwen3.8-27b` (`~406 ms` TTFT), the **exact same `R7` stack hits `529.2 ms` p50 and `700.5 ms` p95** (`474.5 ms` min).
++
++---
++
++## Architecture: 4 Decoupled Concurrent Loops
++
++```mermaid
++flowchart LR
++    subgraph Perception["observe() — Background 30 FPS"]
++        CAP["Capture (CDP / dxcam / mss / WebRTC)"] --> DIFF["160×90 Blurred L1 Diff Gate\n(1.62ms, <1.5% skips idle)"]
++        DIFF --> ENC["Pre-Encode 768×768 JPEG Q72\n(2.66ms off voice clock)"]
++        ENC --> SLOT["Atomic FrameSlot\n(latest-wins overwrite)"]
++    end
++    subgraph Audio["listen() — Local CPU (0ms RTT)"]
++        MIC["16kHz PCM Audio"] --> VAD["Silero VAD ONNX\n(0.36ms / 32ms chunk)"]
++        VAD --> STT["Moonshine v2 Streaming\n(4-16ms partial poll)"]
++        STT --> FENCE["ui_epoch Barge-In Fence\n(0.04ms cancel + queue drain)"]
++    end
++    subgraph Inference["infer() — Persistent HTTP/2 SSE"]
++        SLOT --> VLM["Pinned VLM Stream\n(Static prefix + DSL)"]
++        FENCE -. "CancelledError\naclose()" .-> VLM
++        VLM --> PARSE["LineParser.feed()\n(emits on '\\n')"]
++    end
++    subgraph Execution["execute() — Guarded Dispatch"]
++        PARSE --> Q["Bounded Queue (max=16)"]
++        Q --> CHK["Epoch Fence + T1 Window/Modal\n+ T2 64×64 ROI Blur MAD (>12)"]
++        CHK --> ACT["Executor\n(Playwright / xdotool / Win32 SendInput)"]
++    end
++```
++
++### How Each of the 4 Hard Problems Is Solved
++
++1. **Backpressure (`30 FPS` capture vs `~2 FPS` model):**
++   - Lock-free single-slot `FrameSlot` ([`src/perception.py`](src/perception.py)) atomically overwrites intermediate frames instead of queuing into a FIFO.
++   - Pre-encodes `768×768 Q72 RGB JPEG` off the voice clock → `t_capture + t_encode = 0.0 ms` on the critical path.
++   - Measured `S2_moving_button`: **`FIFO_QUEUE` frame age `557–1,809 ms` vs `FrameSlot` `3.1–3.6 ms`**.
++2. **UI Changes Mid-Generation (Stale Coordinates):**
++   - Pre-click 2-tier (+ optional Tier 3) freshness guard ([`src/safety_guard.py`](src/safety_guard.py)):
++     - **Tier 1 (`0.001–0.002 ms`):** active window / modal identity check.
++     - **Tier 2 (`0.06 ms` CPU, `0.15 ms` p99):** `64×64` `3×3`-Gaussian-blurred ROI L1 MAD (`> 12/255` aborts; blinking text carets blur out cleanly with `0%` false abort).
++     - **Tier 3 (optional):** timeout-bounded point DOM / accessibility label check.
++   - Measured `S3_modal_interrupt`: **`100%` stale-click rejection (`5/5`)** vs **`100%` destructive clicks on `R0`**.
++3. **Mid-Sentence Instruction Changes (Barge-In):**
++   - Real **Silero VAD ONNX** (`0.36 ms/chunk`, 2-chunk debounce) + **Moonshine v2 Streaming ONNX** (`4–16 ms` partial updates, `$0` local CPU).
++   - On barge-in (`"Click the blue button... wait, cancel, click green"`), atomically increments `ui_epoch`, cancels the in-flight HTTP/2 SSE stream (`aclose()`), drains `action_queue`, and releases any held modifier keys inside `try ... finally`.
++   - Measured `S4_barge_in`: **`0.043 ms` p50 cancel (`0.049 ms` max), `0` orphan clicks, `100%` GREEN hit**.
++4. **Continuous Awareness Without Burning Credits:**
++   - 4-layer local gate: focus/modal hook → `160×90` blurred L1 diff gate (`<1.5%` changed pixels ignored; blinking caret max diff ratio was `0.00007` = `0.007%`) → Silero VAD gate → idle exponential backoff (`0.5s → 1s → 2s → 5s`).
++   - Static byte-identical prefix discipline (zero timestamps/UUIDs in system prompt) + pruned text-only history.
++   - Measured `S5_idle_burn` (60 s blinking cursor): **`0` LLM calls (`$0.00/hr`)** vs naive 2 FPS polling (`$2.33/hr`).
++
++---
++
++## Charts & Empirical Findings
++
++### Cumulative Ablation (`R0 → R7`, Same Pinned Model `gemini-3.1-flash-lite-preview`)
++![Ablation p50 and p95](results/live/charts/ablation_p50_p95.png)
++
++| Rung | Change | p50 (ms) | p95 (ms) | TTFT p50 | Obs p50 | Tokens (in/out) | Hit % | Err px |
++| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
++| **R0** | Cold conn, 1280×720 PNG, verbose JSON, wait full | `1227.3` | `2060.0` | `1091.4` | `78.0` | `1301 / 79` | `100%` | `1.0` |
++| **R1** | + Persistent HTTP/2, `TCP_NODELAY`, warmup | `1386.8` | `3104.4` | `1293.5` | `82.1` | `1301 / 78` | `100%` | `1.0` |
++| **R2** | + Static prefix cache & pruned history | `1184.2` | `2403.5` | `1103.4` | `74.1` | `1301 / 78` | `100%` | `1.0` |
++| **R3** | + `768×768 Q72 JPEG` + `MEDIA_RESOLUTION_LOW` | `869.4` | `964.8` | `815.0` | `45.8` | **`457 / 82`** | `100%` | `4.1` |
++| **R4** | + Compact Line-Oriented Action DSL | **`513.4`** | `2090.7` | **`462.2`** | `42.0` | `515 / 14` | `100%` | `5.0` |
++| **R5** | + Incremental `\n` Streaming Execution | **`678.1`** | `1862.2` | `540.5` | `42.3` | `515 / 14` | `100%` | `5.0` |
++| **R6** | + `FrameSlot` overwrite, pre-encode & idle gate | `1057.5` | `1947.4` | `999.1` | **`0.0`** | `515 / 14` | `100%` | `5.7` |
++| **R7** | + `ui_epoch` barge-in, speculative STT & ROI guard | `884.3` | `1973.8` | `801.5` | **`0.0`** | `515 / 14` *(v2: `364`)* | **`100%`** | `3.2` |
++
++### Stage-by-Stage Waterfall (`p50`)
++![Waterfall](results/live/charts/waterfall.png)
++
++### Verification of All 4 Hard Problems
++![Hard Problems](results/live/charts/hard_problems.png)
++
++### Continuous Awareness Idle Burn (`S5`, 60 s)
++![Idle Burn](results/live/charts/idle_burn.png)
++
++### Measured Architectural Trade-Offs
++![Tradeoffs](results/live/charts/tradeoffs.png)
++
++| Trade-Off Dimension | What We Measured | Honest Decision & Why |
++| :--- | :--- | :--- |
++| **Image Format** | `1280×720 PNG`: `174.1 KB`, `15.0 ms` • `768×768 WebP Q72`: `9.5 KB`, **`43.1 ms`** • `768×768 JPEG Q72`: **`26.0 KB`, `2.66 ms`** | **JPEG Q72** wins overwhelmingly (`5.6×` faster than PNG, **`16×` faster than WebP**). |
++| **Tokenization across VLMs** | `768×768` + `LOW_RES` **cut** Gemini tokens `1301 → 364 (-72%)`, yet **raised** Groq Qwen3.8 tokens `1022 → 1442 (+41%)` | Dynamic ViT patching varies per provider; tune resolution per backend! |
++| **Streaming vs Non-Streaming** | On 1-line `S1`, non-streaming `R4` (`513 ms`) beat SSE `R5` (`678 ms`) slightly; on 3-step `S6`, SSE `R7` fired Step 1 at **`782 ms` vs `1,762 ms`** | Keep SSE streaming on multi-step planners to overlap execution with decode tail. |
++| **Capture Transport** | Real `aiortc` WebRTC VP8 loopback: **`6.4–6.8 ms` p50** (`7.4 ms` p95) vs Direct CDP screenshot: **`26.2 ms` p50** | WebRTC bridge is included (`src/webrtc_bridge.py`) for remote streaming; direct local capture avoids ICE/DTLS setup when co-located. |
++| **Local vs Cloud STT** | Silero VAD: **`0.36 ms`/chunk** • Moonshine v2 partial poll: **`4–16 ms`**, final: **`314 ms`**, `$0` RTT | Local ONNX STT beats cloud RTT for instant barge-in cancellation at `$0`. |
++| **Tail Latency / Provider Stability** | `gemini-3.5-flash-lite` hit `503` & 3 s mid-stream stalls (`3,302 ms` p50 under burst); `gemini-3.1-flash-lite-preview` stayed stable (`884 ms` p50, `100%` hit); Groq `qwen/qwen3.8-27b` hit **`529 ms` p50 / `701 ms` p95** | Always measure `p50`/`p95`/`p99` and archive noisy runs honestly (`results/live_gemini35_archive/`). |
++
++---
++
++## Incremental Local Versioning System (`src/versioning.py`)
++
++Built a content-addressed incremental versioning engine under `.versions/` that deduplicates unchanged file blobs via SHA-256 + zlib, stores unified `delta.patch` diffs, tracks linked benchmark metric deltas automatically, updates `VERSION`, `pyproject.toml`, and `CHANGELOG.md`, supports safe rollback, and optionally creates git commits & annotated tags:
++
++```bash
++make version-status     # show HEAD version & uncommitted file deltas
++make version-log        # list all snapshots, diffs & linked metric deltas
++python -m src.versioning diff v0.1.0 v0.4.0
++python -m src.versioning bump --part minor -m "Optimize prompt tokens" --metrics results/live/summary.json --commit --tag
++python -m src.versioning rollback 0.3.0
++```
++
++---
++
++## Quickstart & 1-Command Reproduction
++
++```bash
++git clone <your-repo-url> subsecond-cua && cd subsecond-cua
++make setup              # creates .venv (Python 3.12), installs deps + moonshine-voice
++make test               # 19/19 unit + E2E dry-run tests (S1, S3, S4, S5, S6)
++make bench-dry-run      # full zero-cost dry-run using local SSE mock VLM
++make dashboard          # split-screen R0 vs R7 demo at http://127.0.0.1:8780
++make record-demo        # generates results/demo_split_screen.mp4 + keyframes
++
++# Live benchmark (bring your own GOOGLE_AI_STUDIO_API / GEMINI_API_KEY / GROQ_API_KEY)
++export GOOGLE_AI_STUDIO_API=...
++make bench              # runs S1-S6 + R0-R7 + tradeoffs & regenerates all PNGs
++```
++
++### Checked-In Deliverables
++- **Raw data (`$0` to inspect):** `results/live/*.jsonl`, `results/live/summary.json`, `results/live/tradeoffs.json`, `results/live_v2/s1_ab_v2.jsonl`, `results/live_groq/s1_groq_ab.jsonl`, `results/live_gemini35_archive/`
++- **Charts:** `results/live/charts/{ablation_p50_p95,waterfall,cdf,hard_problems,idle_burn,tradeoffs,provider_comparison}.png`
++- **Split-Screen Demo Video:** `results/demo_split_screen.mp4` + `demo/web_dashboard.py` + `demo/hud_overlay.py`
++- **Local Version Ledger:** `VERSION`, `CHANGELOG.md`, `.versions/manifest.json`, `.versions/snapshots/*`
+--- v0.3.0/benchmark/analyze.py
++++ v1.0.0/benchmark/analyze.py
+@@ -236,9 +236,17 @@
+     ax.set_yticklabels(["R0 Baseline\n(Sequential)" if k == "R0" else "R7 Concurrent\n(Optimized)" for k in keys], fontweight="bold")
+     ax.set_xlabel("Median Stage Latency (ms)")
+     ax.set_title("Stage-by-Stage Latency Waterfall (p50): Where Every Millisecond Went", fontsize=12, fontweight="bold")
+-    ax.legend(loc="lower right", facecolor=PALETTE["panel"], edgecolor=PALETTE["grid"], labelcolor=PALETTE["text"], ncol=3, fontsize=8)
++    ax.legend(
++        loc="upper center",
++        bbox_to_anchor=(0.5, -0.22),
++        facecolor=PALETTE["panel"],
++        edgecolor=PALETTE["grid"],
++        labelcolor=PALETTE["text"],
++        ncol=3,
++        fontsize=8.5,
++    )
+     ax.set_xlim(0, max(left) * 1.18 + 100)
+-    plt.tight_layout()
++    fig.tight_layout(rect=[0, 0.08, 1, 1])
+     fig.savefig(out)
+     plt.close(fig)
+ 
+@@ -319,7 +327,7 @@
+     ax.set_title("S6 3-Step Form: Streaming Partial Execution", fontweight="bold")
+ 
+     plt.suptitle("Empirical Verification of All 4 Hard Computer-Use Problems", color=PALETTE["text"], fontsize=13, fontweight="bold")
+-    fig.tight_layout(rect=[0, 0, 1, 0.95])
++    fig.subplots_adjust(left=0.08, right=0.97, top=0.88, bottom=0.09, hspace=0.44, wspace=0.22)
+     fig.savefig(out)
+     plt.close(fig)
+ 
+@@ -360,9 +368,31 @@
+         xs = [p["kb"] for p in pareto]
+         ys = [p["encode_ms"]["p50"] for p in pareto]
+         cs = [PALETTE["green"] if "LOW_RES" in p["label"] else PALETTE["blue"] if p["fmt"] == "jpeg" else PALETTE["red"] for p in pareto]
+-        ax1.scatter(xs, ys, c=cs, s=110, edgecolors="white", linewidth=0.8)
+-        for p, x, y in zip(pareto, xs, ys):
+-            ax1.annotate(p["label"].replace(" (default)", ""), (x, y), xytext=(6, 4), textcoords="offset points", color=PALETTE["text"], fontsize=7.5)
++        ax1.scatter(xs, ys, c=cs, s=110, edgecolors="white", linewidth=0.8, zorder=4)
++        offsets = [
++            (-52, 16),   # 1280x720 PNG
++            (-24, 18),   # 768x768 PNG
++            (18, 22),    # 1280x720 JPEG Q85
++            (16, 6),     # 1280x720 JPEG Q72
++            (22, 34),    # 768x768 JPEG Q72 (default)
++            (16, -12),   # 768x768 JPEG Q72 + LOW_RES
++            (4, 16),     # 512x512 JPEG Q72 + LOW_RES
++            (10, -4),    # 768x768 WebP Q72
++        ]
++        for idx, (p, x, y) in enumerate(zip(pareto, xs, ys)):
++            dx, dy = offsets[idx % len(offsets)]
++            short = p["label"].replace(" (default)", "").replace(" + LOW_RES", " (LOW)")
++            ax1.annotate(
++                short,
++                (x, y),
++                xytext=(dx, dy),
++                textcoords="offset points",
++                color=PALETTE["text"],
++                fontsize=7.2,
++                arrowprops=dict(arrowstyle="-", color=PALETTE["muted"], lw=0.6, alpha=0.8),
++            )
++        ax1.set_ylim(-5, max(ys) * 1.18)
++        ax1.set_xlim(0, max(xs) * 1.15)
+         ax1.set_xlabel("Payload Size (KB)")
+         ax1.set_ylabel("CPU Encode Time p50 (ms)")
+         ax1.set_title("Format & Resolution Encode Pareto", fontweight="bold")
+@@ -382,7 +412,7 @@
+     ax2.set_title("Local Subsystem & Capture Transport Costs", fontweight="bold")
+ 
+     plt.suptitle("Measured Architectural Trade-Offs (Local Micro-Benchmarks)", color=PALETTE["text"], fontsize=13, fontweight="bold")
+-    plt.tight_layout()
++    fig.subplots_adjust(left=0.07, right=0.97, top=0.84, bottom=0.15, wspace=0.20)
+     fig.savefig(out)
+     plt.close(fig)
+ 
+--- v0.3.0/benchmark/harness.py
++++ v1.0.0/benchmark/harness.py
+@@ -303,41 +303,53 @@
+                         seed = 42 + i
+                         pair = ("R0", "R7") if i % 2 == 0 else ("R7", "R0")
+                         for r in pair:
++                            for attempt in range(3):
++                                await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
++                                st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                                dep = st["targets"]["DEPLOY_APP"]
++                                if mock:
++                                    mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
++                                if r == "R0":
++                                    tr = await baseline_agent.run_once(
++                                        "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R0", "S1", seed=seed, target_rect=dep
++                                    )
++                                else:
++                                    ag = agents["R7"]
++                                    ag.client.clear_history()
++                                    pre, _ = await ag.observe_once()
++                                    tr = await ag.run_trial(
++                                        "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R7", "S1", seed=seed, target_rect=dep, pre_observed=pre
++                                    )
++                                if tr.outcome in ("http_429", "http_503") and mode == "live" and attempt < 2:
++                                    print(f"  [RETRY] {tr.trial_id} got {tr.outcome}, backing off 15s (outside timing)...")
++                                    await asyncio.sleep(15.0)
++                                    continue
++                                break
++                            writer_s1.append(tr)
++                            print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} err={tr.pixel_error_px} tok={tr.prompt_tokens}/{tr.completion_tokens} outcome={tr.outcome}")
++                            await _pace_between_trials(provider_cfg, mode, pace_s)
++
++                for r in [x for x in rungs if x not in ("R0", "R7")]:
++                    print(f"[S1] Ablation rung {r} ({args.trials} trials)...")
++                    ag = agents[r]
++                    for i in range(args.trials):
++                        seed = 100 + i
++                        for attempt in range(3):
+                             await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
+                             st = await page.evaluate("() => window.__TESTBED_API__.getState()")
+                             dep = st["targets"]["DEPLOY_APP"]
+                             if mock:
+                                 mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
+-                            if r == "R0":
+-                                tr = await baseline_agent.run_once(
+-                                    "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R0", "S1", seed=seed, target_rect=dep
+-                                )
+-                            else:
+-                                ag = agents["R7"]
+-                                ag.client.clear_history()
+-                                pre, _ = await ag.observe_once()
+-                                tr = await ag.run_trial(
+-                                    "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R7", "S1", seed=seed, target_rect=dep, pre_observed=pre
+-                                )
+-                            writer_s1.append(tr)
+-                            print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} err={tr.pixel_error_px} tok={tr.prompt_tokens}/{tr.completion_tokens} outcome={tr.outcome}")
+-                            await _pace_between_trials(provider_cfg, mode, pace_s)
+-
+-                for r in [x for x in rungs if x not in ("R0", "R7")]:
+-                    print(f"[S1] Ablation rung {r} ({args.trials} trials)...")
+-                    ag = agents[r]
+-                    for i in range(args.trials):
+-                        seed = 100 + i
+-                        await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
+-                        st = await page.evaluate("() => window.__TESTBED_API__.getState()")
+-                        dep = st["targets"]["DEPLOY_APP"]
+-                        if mock:
+-                            mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
+-                        ag.client.clear_history()
+-                        pre, _ = await ag.observe_once() if ag.ablation.use_frame_slot else (None, False)
+-                        tr = await ag.run_trial(
+-                            "Click the green DEPLOY APP button.", f"s1-{r}-{i:02d}", "S1", seed=seed, target_rect=dep, pre_observed=pre
+-                        )
++                            ag.client.clear_history()
++                            pre, _ = await ag.observe_once() if ag.ablation.use_frame_slot else (None, False)
++                            tr = await ag.run_trial(
++                                "Click the green DEPLOY APP button.", f"s1-{r}-{i:02d}", "S1", seed=seed, target_rect=dep, pre_observed=pre
++                            )
++                            if tr.outcome in ("http_429", "http_503") and mode == "live" and attempt < 2:
++                                print(f"  [RETRY] {tr.trial_id} got {tr.outcome}, backing off 15s (outside timing)...")
++                                await asyncio.sleep(15.0)
++                                continue
++                            break
+                         writer_s1.append(tr)
+                         print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} tok={tr.prompt_tokens}/{tr.completion_tokens}")
+                         await _pace_between_trials(provider_cfg, mode, pace_s)
+--- v0.3.0/pyproject.toml
++++ v1.0.0/pyproject.toml
+@@ -4,7 +4,7 @@
+ 
+ [project]
+ name = "subsecond-cua"
+-version = "0.3.0"
++version = "1.0.0"
+ description = "Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn — with incremental local versioning."
+ readme = "README.md"
+ requires-python = ">=3.11"
+--- v0.3.0/src/concurrent_agent.py
++++ v1.0.0/src/concurrent_agent.py
+@@ -140,13 +140,14 @@
+         b64, nbytes, enc_ms = snap.get_png_b64()
+         return b64, "image/png", nbytes, enc_ms
+ 
+-    async def observe_once(self) -> tuple[FrameSnapshot, bool]:
++    async def observe_once(self, pre_encode: bool | None = None) -> tuple[FrameSnapshot, bool]:
+         self._frame_counter += 1
+         fmt = "jpeg" if self.ablation.use_jpeg_crop else "png"
+         snap = await self.capture.grab_frame(self._frame_counter, fmt=fmt)
+         changed, ratio = self.diff_gate.check(snap.bgr_thumb)
+         snap.diff_ratio = ratio
+-        if self.ablation.pre_encode_on_observe:
++        do_encode = self.ablation.pre_encode_on_observe if pre_encode is None else pre_encode
++        if do_encode:
+             # Pre-encode off the voice critical path so t_capture=0ms & t_encode=0ms at trigger!
+             self._encode_snapshot(snap)
+         self.state.latest_frame.replace(snap, is_changed=changed)
+@@ -293,11 +294,18 @@
+                 act = env.action
+                 if self.ablation.enable_staleness_guard and act.kind in ("click", "double_click", "right_click"):
+                     tr.t_stale_start_ns = now_ns()
+-                    fresh, _ = await self.observe_once()
++                    # Prefer fresh background FrameSlot frame (<=33ms old, 0ms wait) when available;
++                    # otherwise grab fresh pixels directly (no JPEG re-encode).
++                    slot_snap = self.state.latest_frame.get()
++                    if slot_snap is not None and slot_snap.frame_id != env.source_frame.frame_id and slot_snap.age_ms() <= 33.0:
++                        fresh = slot_snap
++                    else:
++                        fresh, _ = await self.observe_once(pre_encode=False)
+                     verdict = check_click_freshness(env.source_frame, fresh, act.x, act.y)
+                     tr.staleness_check_ms = round(tr.staleness_check_ms + verdict.check_ms, 3)
+                     tr.extra["staleness_tier"] = verdict.tier_triggered
+                     tr.extra["roi_mad"] = verdict.roi_mad
++                    tr.extra["staleness_cpu_ms"] = verdict.check_ms
+                     if verdict.safe:
+                         px, py = map_norm_to_screen(act.x, act.y, fresh.win_rect)
+                         ok3, reason3 = await check_dom_label_tier3(self.capture.page, px, py, act.label)
+@@ -311,6 +319,7 @@
+                         verdict_safe = False
+                         tr.extra["staleness_reason"] = verdict.reason
+                     tr.t_stale_end_ns = now_ns()
++                    tr.extra["staleness_wall_ms"] = ns_to_ms(tr.t_stale_end_ns - tr.t_stale_start_ns)
+                     if not verdict_safe:
+                         tr.stale_aborted = True
+                         tr.outcome = "stale_abort"
+--- v0.3.0/src/config.py
++++ v1.0.0/src/config.py
+@@ -12,12 +12,12 @@
+ 
+ # Pinned model snapshots — identical across R0..R7 for fair ablation!
+ DEFAULT_MODELS: dict[str, str] = {
+-    "gemini": "gemini-3.5-flash-lite",
++    "gemini": "gemini-3.1-flash-lite-preview",
+     "groq": "qwen/qwen3.8-27b",
+     "openrouter": "google/gemini-3.1-flash-lite",
+     "cloudflare": "@cf/meta/llama-4-scout-17b-16e-instruct",
+     "openai_compat": "default",
+-    "mock": "mock/gemini-3.5-flash-lite-sim",
++    "mock": "mock/gemini-3.1-flash-lite-sim",
+ }
+ 
+ # Approximate list pricing ($ per 1M tokens) for cost-burn telemetry estimation.
+@@ -74,21 +74,10 @@
+ )
+ 
+ SYSTEM_PROMPT_OPT = (
+-    "You are a sub-second GUI action planner. Coordinates are normalized integers 0..1000 "
+-    "(x: left=0..right=1000, y: top=0..bottom=1000).\n"
+-    "Output ONLY newline-delimited commands using this exact DSL (no markdown, no explanation):\n"
+-    "C <x> <y> <label>   # left click center of element\n"
+-    "D <x> <y> <label>   # double click\n"
+-    "R <x> <y> <label>   # right click\n"
+-    "T <text>            # type literal text\n"
+-    "K <combo>           # key/hotkey e.g. enter or ctrl+l\n"
+-    "S <x> <y> <dy>      # scroll at (x,y)\n"
+-    "W <ms>              # wait milliseconds\n"
+-    "DONE                # end of plan\n"
+-    "Examples:\n"
+-    "User: Click Submit ->\nC 401 481 Submit\nDONE\n"
+-    "User: Click workspace name input, type scogo, click DEPLOY APP ->\n"
+-    "C 500 347 WorkspaceInput\nT scogo\nC 401 481 DeployApp\nDONE"
++    "GUI action planner. Coords 0..1000 (x:left..right, y:top..bottom). "
++    "Reply ONLY with DSL lines (no markdown):\n"
++    "C <x> <y> <label>\nT <text>\nK <key>\nS <x> <y> <dy>\nDONE\n"
++    "Ex: C 500 347 Input\nT scogo\nC 401 481 Deploy\nDONE"
+ )
+ 
+ 
+--- v0.3.0/src/perception.py
++++ v1.0.0/src/perception.py
+@@ -209,10 +209,17 @@
+             params: dict[str, Any] = {"format": fmt}
+             if fmt == "jpeg":
+                 params["quality"] = quality
+-            res = await self.cdp.send("Page.captureScreenshot", params)
+-            raw = base64.b64decode(res["data"])
++            try:
++                res = await self.cdp.send("Page.captureScreenshot", params)
++                raw = base64.b64decode(res["data"])
++            except Exception:
++                # Fallback if CDP compositor isn't ready immediately after navigation
++                kwargs = {"type": fmt}
++                if fmt == "jpeg":
++                    kwargs["quality"] = quality
++                raw = await self.page.screenshot(**kwargs)
+         else:
+-            kwargs: dict[str, Any] = {"type": fmt}
++            kwargs = {"type": fmt}
+             if fmt == "jpeg":
+                 kwargs["quality"] = quality
+             raw = await self.page.screenshot(**kwargs)

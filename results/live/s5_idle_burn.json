@@ -1,0 +1,12 @@
+{
+  "duration_s": 60.0,
+  "frames_checked": 15,
+  "diff_triggers": 0,
+  "max_diff_ratio": 7e-05,
+  "llm_calls": 0,
+  "cost_usd": 0.0,
+  "projected_calls_per_min": 0.0,
+  "naive_2fps_calls": 120,
+  "naive_2fps_cost_per_hr": 2.33,
+  "r7_cost_per_hr": 0.0
+}

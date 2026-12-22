@@ -209,10 +209,17 @@ class PlaywrightCaptureBackend:
             params: dict[str, Any] = {"format": fmt}
             if fmt == "jpeg":
                 params["quality"] = quality
-            res = await self.cdp.send("Page.captureScreenshot", params)
-            raw = base64.b64decode(res["data"])
+            try:
+                res = await self.cdp.send("Page.captureScreenshot", params)
+                raw = base64.b64decode(res["data"])
+            except Exception:
+                # Fallback if CDP compositor isn't ready immediately after navigation
+                kwargs = {"type": fmt}
+                if fmt == "jpeg":
+                    kwargs["quality"] = quality
+                raw = await self.page.screenshot(**kwargs)
         else:
-            kwargs: dict[str, Any] = {"type": fmt}
+            kwargs = {"type": fmt}
             if fmt == "jpeg":
                 kwargs["quality"] = quality
             raw = await self.page.screenshot(**kwargs)
