@@ -34,6 +34,15 @@ def _pick_mock_response(prompt: str, is_dsl: bool, target_map: dict[str, tuple[i
             ],
             "confidence": 0.96,
         })
+    if "deploy" in p:
+        dx, dy = target_map.get("DEPLOY_APP", (420, 420))
+        if is_dsl:
+            return f"C {dx} {dy} DeployApp\nDONE\n"
+        return json.dumps({
+            "analysis": "I located the primary green DEPLOY APP button in the center-left region of the Production Deployment Console.",
+            "actions": [{"type": "click", "x": dx, "y": dy, "label": "DeployApp"}],
+            "confidence": 0.98,
+        })
     if "blue" in p and "green" not in p:
         bx, by = target_map.get("BLUE_BUTTON", (320, 490))
         if is_dsl:

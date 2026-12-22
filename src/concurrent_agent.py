@@ -439,8 +439,9 @@ class ConcurrentAgent:
                 pass
 
         # Phase C: Commit final intent ("click the green button") on fresh epoch!
+        canonical_final = extract_canonical_intent(second_evt.text) or second_evt.text
         final_tr = await self.run_trial(
-            instruction=second_evt.text,
+            instruction=canonical_final,
             trial_id=trial_id,
             scenario="S4",
             seed=seed,
@@ -451,7 +452,8 @@ class ConcurrentAgent:
         final_tr.bargein_cancel_ms = max(cancel_times) if cancel_times else 0.0
         final_tr.orphan_clicks = orphan_clicks
         final_tr.extra["speculative_intent"] = spec_intent
-        final_tr.extra["final_intent"] = second_evt.text
+        final_tr.extra["final_intent"] = canonical_final
+        final_tr.extra["raw_final_transcript"] = second_evt.text
         final_tr.extra["bargein_cancelled_spec"] = bool(cancel_times)
         return final_tr
 

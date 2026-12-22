@@ -88,7 +88,7 @@ async def _pace_between_trials(provider_cfg: ProviderConfig, mode: str, wait_s: 
     await asyncio.sleep(wait_s)
 
 
-async def run_streaming_wav_pipeline(wav_path: Path, stt: MoonshineStreamingSTT, vad: SileroVADGate) -> list[SpeechEvent]:
+async def run_streaming_wav_pipeline(wav_path: Path, stt: MoonshineStreamingSTT, vad: SileroVADGate, allow_bargein: bool = True) -> list[SpeechEvent]:
     """Feed real 16kHz WAV through Silero VAD + Moonshine v2 streaming ONNX on CPU."""
     audio, _ = load_pcm16_wav(wav_path)
     vad.reset()
@@ -98,10 +98,11 @@ async def run_streaming_wav_pipeline(wav_path: Path, stt: MoonshineStreamingSTT,
     last_text = ""
     poll_every = 4  # every 128ms
     for idx, chunk in enumerate(iter_audio_chunks(audio)):
-        in_sp, prob, edge = vad.process_chunk(chunk)
-        if edge == "start" and not started:
-            started = True
-            events.append(SpeechEvent(kind="vad_start", text="", ts_mono_ns=now_ns(), vad_prob=prob))
+        _, prob, edge = vad.process_chunk(chunk)
+        if edge == "start":
+            if not started:
+                started = True
+            events.append(SpeechEvent(kind="vad_start", text=last_text, ts_mono_ns=now_ns(), vad_prob=prob))
         if started:
             if idx % poll_every == 0:
                 tx, lat_ms = stt.add_audio_and_poll(chunk)
@@ -113,7 +114,8 @@ async def run_streaming_wav_pipeline(wav_path: Path, stt: MoonshineStreamingSTT,
                 stt._stream.add_audio(chunk.tolist(), 16000)
         if edge == "end" and started:
             events.append(SpeechEvent(kind="vad_end", text=last_text, ts_mono_ns=now_ns(), vad_prob=prob))
-            break
+            if not allow_bargein:
+                break
     final_text, fin_ms = stt.stop_and_finalize()
     if final_text:
         events.append(SpeechEvent(kind="final", text=final_text, ts_mono_ns=now_ns(), latency_ms=fin_ms))
@@ -447,8 +449,11 @@ async def run_benchmark(args: argparse.Namespace) -> None:
                 vad = SileroVADGate()
                 stt = MoonshineStreamingSTT(arch="medium")
                 speech_evs = await run_streaming_wav_pipeline(wav_path, stt, vad)
-                final_tx = next((e.text for e in reversed(speech_evs) if e.kind == "final"), "Click the green button")
                 first_tx = next((e.text for e in speech_evs if e.kind in ("partial", "correction") and "blue" in e.text.lower()), "Click the blue button")
+                fin_ev = next((e for e in reversed(speech_evs) if e.kind == "final"), None)
+                final_tx = fin_ev.text if fin_ev else "Click the green button"
+                partial_lat = next((e.latency_ms for e in reversed(speech_evs) if e.kind == "correction"), 0.0)
+                print(f"  [STT] first={first_tx!r} | final={final_tx!r} | partial_poll={partial_lat:.1f}ms | finalize={fin_ev.latency_ms if fin_ev else 0.0:.1f}ms")
                 ag = agents["R7"]
                 n_s4 = max(2, args.s4_trials)
                 for i in range(n_s4):
@@ -460,12 +465,14 @@ async def run_benchmark(args: argparse.Namespace) -> None:
                             "GREEN_BUTTON": (st["targets"]["GREEN_BUTTON"]["nx"], st["targets"]["GREEN_BUTTON"]["ny"]),
                         })
                     ev_list = [
-                        SpeechEvent(kind="partial", text=first_tx, ts_mono_ns=now_ns()),
-                        SpeechEvent(kind="final", text=final_tx, ts_mono_ns=now_ns(), latency_ms=speech_evs[-1].latency_ms if speech_evs else 0.0),
+                        SpeechEvent(kind="partial", text=first_tx, ts_mono_ns=now_ns(), latency_ms=partial_lat),
+                        SpeechEvent(kind="final", text=final_tx, ts_mono_ns=now_ns(), latency_ms=fin_ev.latency_ms if fin_ev else 0.0),
                     ]
                     tr = await ag.run_bargein_trial(ev_list, f"s4-r7-{i:02d}", seed=42 + i, target_green_rect=st["targets"]["GREEN_BUTTON"])
+                    tr.extra["stt_partial_poll_ms"] = partial_lat
+                    tr.extra["stt_finalize_ms"] = fin_ev.latency_ms if fin_ev else 0.0
                     w_s4.append(tr)
-                    print(f"  {tr.trial_id:10s} cancel={tr.bargein_cancel_ms:.3f}ms orphans={tr.orphan_clicks} hit_green={tr.click_hit} glass={tr.glass_to_action_ms:.1f}ms")
+                    print(f"  {tr.trial_id:10s} cancel={tr.bargein_cancel_ms:.3f}ms orphans={tr.orphan_clicks} hit_green={tr.click_hit} glass={tr.glass_to_action_ms:.1f}ms voice={tr.voice_to_action_ms:.1f}ms")
                     await _pace_between_trials(provider_cfg, mode, pace_s)
 
             # --- S5: Continuous Awareness Idle Burn (static + blinking cursor = $0!) ---

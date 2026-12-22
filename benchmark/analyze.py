@@ -319,7 +319,7 @@ def _chart_hard_problems(s2: dict[str, Any], s3: dict[str, Any], s4: dict[str, A
     ax.set_title("S6 3-Step Form: Streaming Partial Execution", fontweight="bold")
 
     plt.suptitle("Empirical Verification of All 4 Hard Computer-Use Problems", color=PALETTE["text"], fontsize=13, fontweight="bold")
-    plt.tight_layout()
+    fig.tight_layout(rect=[0, 0, 1, 0.95])
     fig.savefig(out)
     plt.close(fig)
 
