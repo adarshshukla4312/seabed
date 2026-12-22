@@ -61,5 +61,5 @@
     "tests/test_telemetry.py": "c3d0b8ac6864afe4ec5ead105240ba5a944a767b888061dc7cc6e65960cb8dd8",
     "tests/test_versioning.py": "3908d16e59895fd9fb19533731d8fbbd9ab5be47582f557888b5cb710f614051"
   },
-  "git_sha": ""
+  "git_sha": "89a3c4a"
 }

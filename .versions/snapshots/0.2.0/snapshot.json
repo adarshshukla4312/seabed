@@ -1,0 +1,60 @@
+{
+  "version": "0.2.0",
+  "parent": "0.1.0",
+  "timestamp": "2026-12-22T21:54:45+00:00",
+  "message": "Phase 4-5: Staleness guard, Silero VAD + Moonshine v2 barge-in fence, 4-loop R1-R7 engine, benchmark harness & chart analyzer",
+  "delta": {
+    "added": [
+      "benchmark/analyze.py",
+      "benchmark/harness.py",
+      "src/audio_bargein.py",
+      "src/concurrent_agent.py",
+      "src/safety_guard.py",
+      "tests/test_audio_bargein.py",
+      "tests/test_e2e_dryrun.py",
+      "tests/test_safety_guard.py"
+    ],
+    "modified": [
+      "pyproject.toml"
+    ],
+    "removed": []
+  },
+  "new_objects_stored": 9,
+  "total_files": 31,
+  "metrics": {},
+  "metric_deltas": {},
+  "files": {
+    ".env.example": "8f4130eea57cb730ea7840514662d453a95477e9aab728eff533682487c6e622",
+    "Makefile": "eb29982c71374a2e9433f074069f3a2b05e8b71909754f1cdef446f53afb243b",
+    "benchmark/__init__.py": "7b8a71dfd37f53d7e60a58004a05794e6b1d4f998f1ddb492bb8f686115450dd",
+    "benchmark/analyze.py": "e139d8f0b44f4cada93c24d029d7a972cb07759c212d59ed86abedafb0a29e2c",
+    "benchmark/collector.py": "bebae448535ab574efa63acbd3d0cdc50756863bf73221a6f15e552e4ad82bbe",
+    "benchmark/generate_audio.py": "0abd06f53b25eab3e25f733302062d2dca6bc979fd2f8e6e63c39c67967c75e9",
+    "benchmark/harness.py": "e067651af99d5ca25e8cf949194783da485bb39d5de8f8de9e469f8f18b62fc3",
+    "benchmark/mock_vlm.py": "620901a038c8389d0e97e1e00f2206d6a1b836aa59c363f03484f7595348832e",
+    "benchmark/testbed/index.html": "db6982ac848263f72252ae3e20aa17e37fb5cdafcef88e4cf966e4711e4ffa35",
+    "pyproject.toml": "f7846a80e10be6c96e9d7471e77a25d41f37cf2cc4431c8adbf136d8ed3da938",
+    "src/__init__.py": "8ee9c4a06870baebdf30967cb1ef7f12cf00abdb5034a86b32f1fd37023ef981",
+    "src/audio_bargein.py": "52047c0eafaabf4a350b8b9866bf79ea718fdcfd5eb32f44de0f962ac74cfa1d",
+    "src/baseline.py": "fe72b0d88c7bd0ee5d9dbb4cb4552942211439ac3217cb977eae5a05f0e38888",
+    "src/concurrent_agent.py": "f49787ea17d3bb74da5f733d76eb0b553e39f888adc364f2eb390034ad3b9f1c",
+    "src/config.py": "cf4de3a378c4a535ae7a2bbf66af96506f5c74684e20532796e3bba04bce8f6f",
+    "src/dsl.py": "b01aeac678a2d7ed1dbe9fd28f0a802e2e2313fb2db508d217ce5e4693dddb78",
+    "src/executor.py": "1e0bc8be4fd600aee726820e625eaa7260a86d82d4d8aacf775fdfd06bb14afb",
+    "src/llm_client.py": "16d4696658c80c3d2483c1216e6e52e3c541fc1096e30ba9bd8aea3c85d19c77",
+    "src/perception.py": "371a3ea6b204c6e7e93f4b7861933e455fba83cf1ba7a2a7bfad4f58d18ef144",
+    "src/safety_guard.py": "9e2208b754edf12a2ac8e46dd2273d73d54c1db02919da9833dc99faa69414b8",
+    "src/telemetry.py": "c3f253008a5406dbb12561a58b084a38d0a38eba1c04e274f5ea79ced8bdfd53",
+    "src/versioning.py": "e3c1a63145582d8ce6d3f3eb8dc377dfcaec04d5313e6f5ae0188194a6fa63c7",
+    "src/webrtc_bridge.py": "a82a52ee9895211968e49ee6ba67ae1feb562f500e107632169445ffbb723192",
+    "tests/test_audio_bargein.py": "654a34322961356e7c1b4013ac73dfd336696d6443792740aab2fdb3fc4934a4",
+    "tests/test_dsl.py": "d029e0a06ac32fe3842d008de438562d71483833e2a093abcce9354275c03887",
+    "tests/test_e2e_dryrun.py": "2b58c303eddc9aaa9df3f345b227ed95de3a043fe6cd2872c92a55a2cdc8d4c6",
+    "tests/test_gemini_client.py": "e245a1a7fe93f2044efb672899e45fed93d70370abc00f6b0d59f8a3b3641594",
+    "tests/test_perception.py": "750f1710708551b04a97d350063c7e347b8904abe9cf11c97922d9a026ae5093",
+    "tests/test_safety_guard.py": "9042ec1160f0da0493b7ac2c6c55126726c9d87029ea7209af792d5fab6e0d3f",
+    "tests/test_telemetry.py": "c3d0b8ac6864afe4ec5ead105240ba5a944a767b888061dc7cc6e65960cb8dd8",
+    "tests/test_versioning.py": "3908d16e59895fd9fb19533731d8fbbd9ab5be47582f557888b5cb710f614051"
+  },
+  "git_sha": ""
+}

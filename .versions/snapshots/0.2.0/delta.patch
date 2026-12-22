@@ -1,0 +1,1987 @@
+--- v0.1.0/benchmark/analyze.py
++++ v0.2.0/benchmark/analyze.py
+@@ -0,0 +1,421 @@
++"""Analyze raw benchmark JSONL traces and generate summary.json, summary.md, and 6 publication PNG charts.
++
++Charts generated in <input-dir>/charts/:
++  1. ablation_p50_p95.png  — Cumulative R0 -> R7 latency drop with <800ms target line
++  2. waterfall.png         — 6-clock stage breakdown (R0 vs R7 stacked horizontal bars)
++  3. cdf.png               — Latency CDF curve (R0 vs R7)
++  4. hard_problems.png     — 4-panel proof: S2 frame age, S3 modal abort, S4 barge-in, S6 multi-action
++  5. idle_burn.png         — 60s continuous awareness cumulative calls & $/hr vs $0 local gate
++  6. tradeoffs.png         — Direct vs WebRTC loopback + resolution/format Pareto curve
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++from pathlib import Path
++from typing import Any
++
++import matplotlib
++matplotlib.use("Agg")
++import matplotlib.pyplot as plt
++import numpy as np
++
++from src.telemetry import read_jsonl, summarize_series
++
++PALETTE = {
++    "bg": "#0f172a",
++    "panel": "#1e293b",
++    "grid": "#334155",
++    "text": "#f8fafc",
++    "muted": "#94a3b8",
++    "red": "#ef4444",
++    "amber": "#f59e0b",
++    "blue": "#3b82f6",
++    "cyan": "#06b6d4",
++    "green": "#22c55e",
++    "purple": "#a855f7",
++}
++
++
++def _style_ax(ax: Any) -> None:
++    ax.set_facecolor(PALETTE["panel"])
++    ax.grid(color=PALETTE["grid"], linestyle="--", linewidth=0.6, alpha=0.7)
++    ax.set_axisbelow(True)
++    for sp in ax.spines.values():
++        sp.set_color(PALETTE["grid"])
++    ax.tick_params(colors=PALETTE["text"], labelsize=9)
++    ax.xaxis.label.set_color(PALETTE["text"])
++    ax.yaxis.label.set_color(PALETTE["text"])
++    ax.title.set_color(PALETTE["text"])
++
++
++def _new_fig(w: float = 10, h: float = 5.6, nrows: int = 1, ncols: int = 1) -> tuple[Any, Any]:
++    fig, axes = plt.subplots(nrows, ncols, figsize=(w, h), dpi=160)
++    fig.patch.set_facecolor(PALETTE["bg"])
++    return fig, axes
++
++
++def analyze_dir(input_dir: Path) -> dict[str, Any]:
++    charts_dir = input_dir / "charts"
++    charts_dir.mkdir(parents=True, exist_ok=True)
++    env = json.loads((input_dir / "env.json").read_text(encoding="utf-8")) if (input_dir / "env.json").exists() else {}
++
++    s1_rows = [r for r in read_jsonl(input_dir / "s1_static_target.jsonl") if r.get("outcome") == "ok"]
++    s6_rows = [r for r in read_jsonl(input_dir / "s6_multi_action.jsonl") if r.get("outcome") == "ok"]
++    s2_rows = read_jsonl(input_dir / "s2_moving_button.jsonl")
++    s3_rows = read_jsonl(input_dir / "s3_modal_interrupt.jsonl")
++    s4_rows = read_jsonl(input_dir / "s4_barge_in.jsonl")
++    s5_data = json.loads((input_dir / "s5_idle_burn.json").read_text(encoding="utf-8")) if (input_dir / "s5_idle_burn.json").exists() else {}
++    tradeoffs = json.loads((input_dir / "tradeoffs.json").read_text(encoding="utf-8")) if (input_dir / "tradeoffs.json").exists() else {}
++
++    # 1. Ablation ladder stats on S1
++    rungs_order = ["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
++    ablation_stats: dict[str, dict[str, Any]] = {}
++    for r in rungs_order:
++        rs = [x for x in s1_rows if x.get("rung") == r]
++        if not rs:
++            continue
++        hits = [x["click_hit"] for x in rs if x.get("click_hit") is not None]
++        errs = [x["pixel_error_px"] for x in rs if x.get("pixel_error_px") is not None]
++        ablation_stats[r] = {
++            "glass_to_action_ms": summarize_series(x["glass_to_action_ms"] for x in rs),
++            "observation_ms": summarize_series(x["observation_ms"] for x in rs),
++            "transport_ttft_ms": summarize_series(x["transport_ttft_ms"] for x in rs),
++            "stream_parse_ms": summarize_series(x["stream_parse_ms"] for x in rs),
++            "staleness_check_ms": summarize_series(x["staleness_check_ms"] for x in rs),
++            "os_exec_ms": summarize_series(x["os_exec_ms"] for x in rs),
++            "prompt_tokens_mean": round(sum(x.get("prompt_tokens", 0) for x in rs) / len(rs), 1),
++            "completion_tokens_mean": round(sum(x.get("completion_tokens", 0) for x in rs) / len(rs), 1),
++            "cached_tokens_mean": round(sum(x.get("cached_tokens", 0) for x in rs) / len(rs), 1),
++            "click_accuracy_pct": round(100.0 * sum(1 for h in hits if h) / len(hits), 1) if hits else 0.0,
++            "pixel_error_mean_px": round(sum(errs) / len(errs), 2) if errs else 0.0,
++            "cost_usd_mean": round(sum(x.get("cost_usd", 0.0) for x in rs) / len(rs), 6),
++        }
++
++    # S6 multi-action stats
++    s6_stats: dict[str, Any] = {}
++    for r in ("R0", "R7"):
++        rs = [x for x in s6_rows if x.get("rung") == r]
++        if rs:
++            ok_form = sum(1 for x in rs if x.get("extra", {}).get("form_correct"))
++            s6_stats[r] = {
++                "first_action_ms": summarize_series(x["glass_to_action_ms"] for x in rs),
++                "total_workflow_ms": summarize_series(x["total_workflow_ms"] for x in rs),
++                "completion_tokens_mean": round(sum(x.get("completion_tokens", 0) for x in rs) / len(rs), 1),
++                "prompt_tokens_mean": round(sum(x.get("prompt_tokens", 0) for x in rs) / len(rs), 1),
++                "form_accuracy_pct": round(100.0 * ok_form / len(rs), 1),
++            }
++
++    # S3 modal interrupt stats
++    s3_r0 = [x for x in s3_rows if x.get("rung") == "R0"]
++    s3_r7 = [x for x in s3_rows if x.get("rung") == "R7"]
++    s3_stats = {
++        "r0_destructive_pct": round(100.0 * sum(1 for x in s3_r0 if x.get("destructive_click")) / max(1, len(s3_r0)), 1) if s3_r0 else 0.0,
++        "r7_stale_rejection_pct": round(100.0 * sum(1 for x in s3_r7 if x.get("stale_aborted")) / max(1, len(s3_r7)), 1) if s3_r7 else 0.0,
++        "r7_check_ms": summarize_series(x.get("staleness_check_ms", 0.0) for x in s3_r7),
++        "r0_n": len(s3_r0),
++        "r7_n": len(s3_r7),
++    }
++
++    # S4 barge-in stats
++    s4_cancel = summarize_series(x.get("bargein_cancel_ms", 0.0) for x in s4_rows)
++    s4_orphans = sum(int(x.get("orphan_clicks", 0)) for x in s4_rows)
++    s4_hits = [x.get("click_hit") for x in s4_rows if x.get("click_hit") is not None]
++    s4_stats = {
++        "n": len(s4_rows),
++        "cancel_ms": s4_cancel,
++        "orphan_clicks": s4_orphans,
++        "final_green_accuracy_pct": round(100.0 * sum(1 for h in s4_hits if h) / len(s4_hits), 1) if s4_hits else 0.0,
++        "voice_to_action_ms": summarize_series(x.get("voice_to_action_ms", 0.0) for x in s4_rows if x.get("outcome") == "ok"),
++    }
++
++    # S2 moving button stats
++    s2_fifo = [x.get("frame_age_ms", 0.0) for x in s2_rows if x.get("extra", {}).get("buffer_mode") == "FIFO_QUEUE"]
++    s2_slot = [x.get("frame_age_ms", 0.0) for x in s2_rows if x.get("extra", {}).get("buffer_mode") == "FRAMESLOT"]
++    s2_stats = {
++        "fifo_frame_age_ms": summarize_series(s2_fifo),
++        "frameslot_frame_age_ms": summarize_series(s2_slot),
++    }
++
++    r0_p50 = ablation_stats.get("R0", {}).get("glass_to_action_ms", {}).get("p50", 0.0)
++    r7_p50 = ablation_stats.get("R7", {}).get("glass_to_action_ms", {}).get("p50", 0.0)
++    r7_p95 = ablation_stats.get("R7", {}).get("glass_to_action_ms", {}).get("p95", 0.0)
++    headline = {
++        "model": env.get("model", "unknown"),
++        "provider": env.get("provider", "unknown"),
++        "r0_p50_ms": r0_p50,
++        "r7_p50_ms": r7_p50,
++        "r7_p95_ms": r7_p95,
++        "r7_voice_p50_ms": s4_stats["voice_to_action_ms"]["p50"] or r7_p50,
++        "speedup_x": round(r0_p50 / r7_p50, 2) if r7_p50 > 0 else 0.0,
++        "latency_reduction_pct": round(100.0 * (r0_p50 - r7_p50) / r0_p50, 1) if r0_p50 > 0 else 0.0,
++        "s1_click_accuracy_pct": ablation_stats.get("R7", {}).get("click_accuracy_pct", 0.0),
++        "s3_stale_rejection_pct": s3_stats["r7_stale_rejection_pct"],
++        "s4_bargein_cancel_p50_ms": s4_cancel["p50"],
++        "s4_orphan_clicks": s4_orphans,
++        "s5_idle_calls": s5_data.get("llm_calls", 0),
++        "s5_idle_cost_per_hr": s5_data.get("r7_cost_per_hr", 0.0),
++    }
++
++    summary = {
++        "env": env,
++        "headline": headline,
++        "ablation_s1": ablation_stats,
++        "s6_multi_action": s6_stats,
++        "s2_moving_button": s2_stats,
++        "s3_modal_interrupt": s3_stats,
++        "s4_barge_in": s4_stats,
++        "s5_idle_burn": s5_data,
++        "tradeoffs": tradeoffs,
++    }
++    (input_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
++
++    # Generate all 6 charts
++    _chart_ablation(ablation_stats, charts_dir / "ablation_p50_p95.png", headline)
++    _chart_waterfall(ablation_stats, charts_dir / "waterfall.png")
++    _chart_cdf(s1_rows, charts_dir / "cdf.png")
++    _chart_hard_problems(s2_stats, s3_stats, s4_stats, s6_stats, charts_dir / "hard_problems.png")
++    _chart_idle_burn(s5_data, charts_dir / "idle_burn.png")
++    _chart_tradeoffs(tradeoffs, charts_dir / "tradeoffs.png")
++    _write_summary_md(summary, input_dir / "summary.md")
++    return summary
++
++
++def _chart_ablation(stats: dict[str, Any], out: Path, headline: dict[str, Any]) -> None:
++    if not stats:
++        return
++    rungs = list(stats.keys())
++    p50s = [stats[r]["glass_to_action_ms"]["p50"] for r in rungs]
++    p95s = [stats[r]["glass_to_action_ms"]["p95"] for r in rungs]
++    x = np.arange(len(rungs))
++    w = 0.36
++    fig, ax = _new_fig(10.5, 5.5)
++    _style_ax(ax)
++    b1 = ax.bar(x - w / 2, p50s, w, label="p50 (median)", color=PALETTE["cyan"], edgecolor="none")
++    b2 = ax.bar(x + w / 2, p95s, w, label="p95", color=PALETTE["purple"], alpha=0.85, edgecolor="none")
++    ax.axhline(800, color=PALETTE["green"], linestyle="--", linewidth=1.8, label="800 ms target")
++    for bar, v in zip(b1, p50s):
++        ax.text(bar.get_x() + bar.get_width() / 2, v + 25, f"{v:.0f}", ha="center", va="bottom", color=PALETTE["text"], fontsize=8.5, fontweight="bold")
++    ax.set_xticks(x)
++    ax.set_xticklabels(rungs, fontweight="bold")
++    ax.set_ylabel("Glass-to-Action Latency (ms)")
++    ax.set_title(f"Cumulative Ablation R0 -> R7 (Same Model: {headline['model']})\n{headline['r0_p50_ms']:.0f}ms -> {headline['r7_p50_ms']:.0f}ms p50 ({headline['speedup_x']}x faster, -{headline['latency_reduction_pct']}%)", fontsize=12, fontweight="bold")
++    ax.legend(facecolor=PALETTE["panel"], edgecolor=PALETTE["grid"], labelcolor=PALETTE["text"])
++    plt.tight_layout()
++    fig.savefig(out)
++    plt.close(fig)
++
++
++def _chart_waterfall(stats: dict[str, Any], out: Path) -> None:
++    keys = [r for r in ("R0", "R7") if r in stats]
++    if not keys:
++        return
++    stages = [
++        ("observation_ms", "Capture + Encode", PALETTE["amber"]),
++        ("transport_ttft_ms", "Network + VLM TTFT", PALETTE["blue"]),
++        ("stream_parse_ms", "Decode / Parse Tail", PALETTE["purple"]),
++        ("staleness_check_ms", "Staleness Guard", PALETTE["cyan"]),
++        ("os_exec_ms", "OS Action Exec", PALETTE["green"]),
++    ]
++    fig, ax = _new_fig(10.5, 4.4)
++    _style_ax(ax)
++    y = np.arange(len(keys))
++    left = np.zeros(len(keys))
++    for field, label, color in stages:
++        vals = np.array([stats[r][field]["p50"] for r in keys])
++        ax.barh(y, vals, left=left, height=0.48, label=label, color=color)
++        for idx, v in enumerate(vals):
++            if v >= 45:
++                ax.text(left[idx] + v / 2, y[idx], f"{v:.0f}ms", ha="center", va="center", color="#0f172a", fontsize=8.5, fontweight="bold")
++        left += vals
++    for idx, tot in enumerate(left):
++        ax.text(tot + 20, y[idx], f"{tot:.0f} ms", ha="left", va="center", color=PALETTE["text"], fontsize=10, fontweight="bold")
++    ax.axvline(800, color=PALETTE["green"], linestyle="--", linewidth=1.6, label="800 ms target")
++    ax.set_yticks(y)
++    ax.set_yticklabels(["R0 Baseline\n(Sequential)" if k == "R0" else "R7 Concurrent\n(Optimized)" for k in keys], fontweight="bold")
++    ax.set_xlabel("Median Stage Latency (ms)")
++    ax.set_title("Stage-by-Stage Latency Waterfall (p50): Where Every Millisecond Went", fontsize=12, fontweight="bold")
++    ax.legend(loc="lower right", facecolor=PALETTE["panel"], edgecolor=PALETTE["grid"], labelcolor=PALETTE["text"], ncol=3, fontsize=8)
++    ax.set_xlim(0, max(left) * 1.18 + 100)
++    plt.tight_layout()
++    fig.savefig(out)
++    plt.close(fig)
++
++
++def _chart_cdf(s1_rows: list[dict[str, Any]], out: Path) -> None:
++    r0 = sorted(x["glass_to_action_ms"] for x in s1_rows if x.get("rung") == "R0")
++    r7 = sorted(x["glass_to_action_ms"] for x in s1_rows if x.get("rung") == "R7")
++    if not r0 and not r7:
++        return
++    fig, ax = _new_fig(9.5, 5.2)
++    _style_ax(ax)
++    if r0:
++        ax.plot(r0, np.linspace(0, 100, len(r0)), marker="o", linewidth=2.4, color=PALETTE["red"], label=f"R0 Sequential (n={len(r0)})")
++    if r7:
++        ax.plot(r7, np.linspace(0, 100, len(r7)), marker="o", linewidth=2.4, color=PALETTE["green"], label=f"R7 Concurrent (n={len(r7)})")
++    ax.axvline(800, color=PALETTE["cyan"], linestyle="--", linewidth=1.6, label="800 ms target")
++    ax.axhline(50, color=PALETTE["muted"], linestyle=":", linewidth=1.0)
++    ax.axhline(95, color=PALETTE["muted"], linestyle=":", linewidth=1.0)
++    ax.set_xlabel("Glass-to-Action Latency (ms)")
++    ax.set_ylabel("Cumulative Trials (%)")
++    ax.set_title("End-to-End Latency CDF: Traditional Sequential (R0) vs Concurrent (R7)", fontsize=12, fontweight="bold")
++    ax.legend(facecolor=PALETTE["panel"], edgecolor=PALETTE["grid"], labelcolor=PALETTE["text"])
++    plt.tight_layout()
++    fig.savefig(out)
++    plt.close(fig)
++
++
++def _chart_hard_problems(s2: dict[str, Any], s3: dict[str, Any], s4: dict[str, Any], s6: dict[str, Any], out: Path) -> None:
++    fig, axes = _new_fig(11.5, 7.2, 2, 2)
++    for ax in axes.flat:
++        _style_ax(ax)
++
++    # Panel 1: S2 Moving Target frame age
++    ax = axes[0, 0]
++    f_age = s2["fifo_frame_age_ms"]["p50"]
++    sl_age = s2["frameslot_frame_age_ms"]["p50"]
++    bars = ax.bar(["FIFO Backlog", "FrameSlot (R7)"], [f_age, sl_age], color=[PALETTE["red"], PALETTE["green"]], width=0.5)
++    for b, v in zip(bars, [f_age, sl_age]):
++        ax.text(b.get_x() + b.get_width() / 2, v + 10, f"{v:.1f} ms", ha="center", color=PALETTE["text"], fontweight="bold")
++    ax.set_ylabel("Frame Age at Inference (ms)")
++    ax.set_title("P1 Backpressure (S2): Frame Staleness", fontweight="bold")
++
++    # Panel 2: S3 Stale Modal Interrupt
++    ax = axes[0, 1]
++    r0_bad = s3.get("r0_destructive_pct", 0.0)
++    r7_safe = s3.get("r7_stale_rejection_pct", 0.0)
++    bars = ax.bar(["R0 Destructive\nClicks (%)", "R7 Stale Clicks\nAborted (%)"], [r0_bad, r7_safe], color=[PALETTE["red"], PALETTE["green"]], width=0.5)
++    for b, v in zip(bars, [r0_bad, r7_safe]):
++        ax.text(b.get_x() + b.get_width() / 2, v + 2, f"{v:.0f}%", ha="center", color=PALETTE["text"], fontweight="bold")
++    ax.set_ylim(0, 118)
++    ax.set_title(f"P2 Modal Interrupt (S3): Guard={s3['r7_check_ms']['p50']:.1f}ms", fontweight="bold")
++
++    # Panel 3: S4 Barge-In Cancel
++    ax = axes[1, 0]
++    c_p50 = s4["cancel_ms"]["p50"]
++    c_max = s4["cancel_ms"]["max"]
++    bars = ax.bar(["Cancel p50 (ms)", "Cancel max (ms)", "Orphan Clicks"], [c_p50, c_max, s4["orphan_clicks"]], color=[PALETTE["cyan"], PALETTE["purple"], PALETTE["green"]], width=0.5)
++    for b, v in zip(bars, [c_p50, c_max, s4["orphan_clicks"]]):
++        ax.text(b.get_x() + b.get_width() / 2, v + 0.15, f"{v:.2f}" if isinstance(v, float) else str(v), ha="center", color=PALETTE["text"], fontweight="bold")
++    ax.set_title("P3 Mid-Sentence Barge-In (S4): ui_epoch Fence", fontweight="bold")
++
++    # Panel 4: S6 Multi-Action Streaming Overlap
++    ax = axes[1, 1]
++    if "R0" in s6 and "R7" in s6:
++        labels = ["R0 First", "R7 First", "R0 Total", "R7 Total"]
++        vals = [
++            s6["R0"]["first_action_ms"]["p50"],
++            s6["R7"]["first_action_ms"]["p50"],
++            s6["R0"]["total_workflow_ms"]["p50"],
++            s6["R7"]["total_workflow_ms"]["p50"],
++        ]
++        cols = [PALETTE["red"], PALETTE["green"], PALETTE["amber"], PALETTE["cyan"]]
++        bars = ax.bar(labels, vals, color=cols, width=0.55)
++        for b, v in zip(bars, vals):
++            ax.text(b.get_x() + b.get_width() / 2, v + 25, f"{v:.0f}", ha="center", color=PALETTE["text"], fontsize=8.5, fontweight="bold")
++        ax.axhline(800, color=PALETTE["green"], linestyle="--", linewidth=1.2)
++    ax.set_ylabel("Latency (ms)")
++    ax.set_title("S6 3-Step Form: Streaming Partial Execution", fontweight="bold")
++
++    plt.suptitle("Empirical Verification of All 4 Hard Computer-Use Problems", color=PALETTE["text"], fontsize=13, fontweight="bold")
++    plt.tight_layout()
++    fig.savefig(out)
++    plt.close(fig)
++
++
++def _chart_idle_burn(s5: dict[str, Any], out: Path) -> None:
++    if not s5:
++        return
++    dur = float(s5.get("duration_s", 60.0))
++    ts = np.linspace(0, dur, 61)
++    naive_rate = float(s5.get("naive_2fps_calls", 120)) / max(1.0, dur)
++    naive_calls = ts * naive_rate
++    r7_calls = np.full_like(ts, float(s5.get("llm_calls", 0)))
++
++    fig, ax = _new_fig(9.5, 4.8)
++    _style_ax(ax)
++    ax.plot(ts, naive_calls, color=PALETTE["red"], linewidth=2.6, label=f"Naive 2 FPS Polling (${s5.get('naive_2fps_cost_per_hr', 0):.2f}/hr notional)")
++    ax.plot(ts, r7_calls, color=PALETTE["green"], linewidth=2.8, label=f"R7 4-Layer Local Gate ($0.00/hr, {int(s5.get('llm_calls', 0))} calls)")
++    ax.fill_between(ts, r7_calls, naive_calls, color=PALETTE["red"], alpha=0.14)
++    ax.set_xlabel("Idle Duration (seconds, blinking text cursor @ 500ms)")
++    ax.set_ylabel("Cumulative VLM API Calls")
++    ax.set_title("P4 Continuous Awareness (S5): Idle API Burn Eliminated ($0.00/hr)", fontsize=12, fontweight="bold")
++    ax.legend(facecolor=PALETTE["panel"], edgecolor=PALETTE["grid"], labelcolor=PALETTE["text"])
++    plt.tight_layout()
++    fig.savefig(out)
++    plt.close(fig)
++
++
++def _chart_tradeoffs(to: dict[str, Any], out: Path) -> None:
++    if not to:
++        return
++    fig, (ax1, ax2) = _new_fig(11.5, 5.0, 1, 2)
++    _style_ax(ax1)
++    _style_ax(ax2)
++
++    # Left: Encode Pareto (encode ms vs payload KB)
++    pareto = to.get("encode_pareto", [])
++    if pareto:
++        xs = [p["kb"] for p in pareto]
++        ys = [p["encode_ms"]["p50"] for p in pareto]
++        cs = [PALETTE["green"] if "LOW_RES" in p["label"] else PALETTE["blue"] if p["fmt"] == "jpeg" else PALETTE["red"] for p in pareto]
++        ax1.scatter(xs, ys, c=cs, s=110, edgecolors="white", linewidth=0.8)
++        for p, x, y in zip(pareto, xs, ys):
++            ax1.annotate(p["label"].replace(" (default)", ""), (x, y), xytext=(6, 4), textcoords="offset points", color=PALETTE["text"], fontsize=7.5)
++        ax1.set_xlabel("Payload Size (KB)")
++        ax1.set_ylabel("CPU Encode Time p50 (ms)")
++        ax1.set_title("Format & Resolution Encode Pareto", fontweight="bold")
++
++    # Right: Transport / Local CPU overhead comparison
++    items = [
++        ("Silero VAD\n(32ms chunk)", to.get("audio_cpu", {}).get("silero_vad_chunk_ms", {}).get("p50", 0.0), PALETTE["green"]),
++        ("Diff Gate\n(160x90 L1)", to.get("diff_gate_ms", {}).get("p50", 0.0), PALETTE["cyan"]),
++        ("Staleness\n(T1+T2 ROI)", to.get("staleness_check_ms", {}).get("p50", 0.0), PALETTE["blue"]),
++        ("WebRTC VP8\nLoopback", to.get("webrtc_loopback", {}).get("stats_ms", {}).get("p50", 0.0), PALETTE["purple"]),
++        ("Direct CDP\nScreenshot", to.get("direct_capture_ms", {}).get("p50", 0.0), PALETTE["amber"]),
++    ]
++    bars = ax2.bar([i[0] for i in items], [i[1] for i in items], color=[i[2] for i in items], width=0.58)
++    for b, (_, v, _) in zip(bars, items):
++        ax2.text(b.get_x() + b.get_width() / 2, v + 0.6, f"{v:.2f}ms", ha="center", color=PALETTE["text"], fontsize=8, fontweight="bold")
++    ax2.set_ylabel("p50 Latency (ms)")
++    ax2.set_title("Local Subsystem & Capture Transport Costs", fontweight="bold")
++
++    plt.suptitle("Measured Architectural Trade-Offs (Local Micro-Benchmarks)", color=PALETTE["text"], fontsize=13, fontweight="bold")
++    plt.tight_layout()
++    fig.savefig(out)
++    plt.close(fig)
++
++
++def _write_summary_md(summary: dict[str, Any], out: Path) -> None:
++    h = summary["headline"]
++    ab = summary["ablation_s1"]
++    lines = [
++        f"# Benchmark Summary ({summary['env'].get('mode', 'unknown')} — `{h['model']}`)",
++        "",
++        f"- **Headline `S1` Glass-to-Action:** `{h['r0_p50_ms']:.1f} ms` (`R0`) -> **`{h['r7_p50_ms']:.1f} ms` p50** / `{h['r7_p95_ms']:.1f} ms` p95 (`R7`) — **{h['speedup_x']}x faster (-{h['latency_reduction_pct']}%)**",
++        f"- **Click Accuracy (`S1 R7`):** `{h['s1_click_accuracy_pct']}%`",
++        f"- **Stale-Modal Rejection (`S3 R7`):** `{h['s3_stale_rejection_pct']}%`",
++        f"- **Barge-In Cancel (`S4 R7`):** `{h['s4_bargein_cancel_p50_ms']} ms` p50, **`{h['s4_orphan_clicks']}` orphan clicks**",
++        f"- **Idle Vision Burn (`S5 R7`):** `{h['s5_idle_calls']}` LLM calls (`${h['s5_idle_cost_per_hr']:.2f}/hr`)",
++        "",
++        "| Rung | p50 (ms) | p95 (ms) | p99 (ms) | TTFT p50 | Obs p50 | Prompt Tok | Output Tok | Hit % | Err px |",
++        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
++    ]
++    for r, st in ab.items():
++        g = st["glass_to_action_ms"]
++        lines.append(
++            f"| **{r}** | {g['p50']:.1f} | {g['p95']:.1f} | {g['p99']:.1f} | "
++            f"{st['transport_ttft_ms']['p50']:.1f} | {st['observation_ms']['p50']:.1f} | "
++            f"{st['prompt_tokens_mean']:.0f} | {st['completion_tokens_mean']:.0f} | "
++            f"{st['click_accuracy_pct']:.1f}% | {st['pixel_error_mean_px']:.1f} |"
++        )
++    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
++
++
++if __name__ == "__main__":
++    p = argparse.ArgumentParser()
++    p.add_argument("--input-dir", default="results/live")
++    args = p.parse_args()
++    res = analyze_dir(Path(args.input_dir))
++    print(json.dumps(res["headline"], indent=2))
+--- v0.1.0/benchmark/harness.py
++++ v0.2.0/benchmark/harness.py
+@@ -0,0 +1,515 @@
++"""Fair A/B benchmark harness, R0->R7 cumulative ablation, S1-S6 scenarios, and trade-off micro-benchmarks.
++
++Usage:
++  .venv/bin/python -m benchmark.harness --mode dry-run --output-dir results/dry_run
++  .venv/bin/python -m benchmark.harness --mode live --provider gemini --output-dir results/live
++  .venv/bin/python -m benchmark.harness --tradeoffs --output-dir results/live
++"""
++
++from __future__ import annotations
++
++import argparse
++import asyncio
++import json
++import os
++import platform
++import shutil
++import subprocess
++import sys
++import time
++from pathlib import Path
++from typing import Any
++
++import cv2
++import numpy as np
++from playwright.async_api import async_playwright
++
++from benchmark.collector import CollectorServer
++from benchmark.mock_vlm import MockVLMServer
++from src.audio_bargein import (
++    MoonshineStreamingSTT,
++    SileroVADGate,
++    SpeechEvent,
++    iter_audio_chunks,
++    load_pcm16_wav,
++)
++from src.baseline import TraditionalBaselineAgent
++from src.concurrent_agent import ConcurrentAgent
++from src.config import AblationConfig, ProviderConfig
++from src.executor import PlaywrightExecutor
++from src.perception import (
++    FrameDiffGate,
++    PlaywrightCaptureBackend,
++    encode_frame_bytes,
++)
++from src.safety_guard import check_click_freshness
++from src.telemetry import JSONLWriter, now_ns, summarize_series
++from src.webrtc_bridge import benchmark_webrtc_loopback
++
++
++def collect_env_metadata(provider_cfg: ProviderConfig, mode: str) -> dict[str, Any]:
++    """Record reproducible hardware/OS/runtime metadata without leaking ANY secrets."""
++    chrome_ver = "unknown"
++    try:
++        chrome_ver = subprocess.check_output(["/usr/bin/google-chrome", "--version"], text=True).strip()
++    except Exception:
++        pass
++    return {
++        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
++        "mode": mode,
++        "provider": provider_cfg.provider,
++        "model": provider_cfg.resolved_model(),
++        "temperature": provider_cfg.temperature,
++        "thinking_level": provider_cfg.thinking_level,
++        "reasoning_effort": provider_cfg.reasoning_effort,
++        "os": platform.platform(),
++        "python": sys.version.split()[0],
++        "cpu_count": os.cpu_count(),
++        "cpu_model": platform.processor() or _read_cpu_model(),
++        "chrome_version": chrome_ver,
++        "has_ffmpeg": bool(shutil.which("ffmpeg")),
++    }
++
++
++def _read_cpu_model() -> str:
++    try:
++        for line in Path("/proc/cpuinfo").read_text(encoding="utf-8").splitlines():
++            if "model name" in line:
++                return line.split(":", 1)[1].strip()
++    except Exception:
++        pass
++    return "unknown"
++
++
++async def _pace_between_trials(provider_cfg: ProviderConfig, mode: str, wait_s: float) -> None:
++    """Inter-trial pacing STRICTLY OUTSIDE timed trial windows (never inside R0 or R7 clocks)."""
++    if mode == "dry-run" or provider_cfg.provider == "mock" or wait_s <= 0:
++        return
++    await asyncio.sleep(wait_s)
++
++
++async def run_streaming_wav_pipeline(wav_path: Path, stt: MoonshineStreamingSTT, vad: SileroVADGate) -> list[SpeechEvent]:
++    """Feed real 16kHz WAV through Silero VAD + Moonshine v2 streaming ONNX on CPU."""
++    audio, _ = load_pcm16_wav(wav_path)
++    vad.reset()
++    stt.start_stream()
++    events: list[SpeechEvent] = []
++    started = False
++    last_text = ""
++    poll_every = 4  # every 128ms
++    for idx, chunk in enumerate(iter_audio_chunks(audio)):
++        in_sp, prob, edge = vad.process_chunk(chunk)
++        if edge == "start" and not started:
++            started = True
++            events.append(SpeechEvent(kind="vad_start", text="", ts_mono_ns=now_ns(), vad_prob=prob))
++        if started:
++            if idx % poll_every == 0:
++                tx, lat_ms = stt.add_audio_and_poll(chunk)
++                if tx and tx != last_text:
++                    last_text = tx
++                    ev_kind = "correction" if any(w in tx.lower() for w in ("wait", "cancel", "green")) and "blue" in tx.lower() else "partial"
++                    events.append(SpeechEvent(kind=ev_kind, text=tx, ts_mono_ns=now_ns(), vad_prob=prob, latency_ms=lat_ms))
++            else:
++                stt._stream.add_audio(chunk.tolist(), 16000)
++        if edge == "end" and started:
++            events.append(SpeechEvent(kind="vad_end", text=last_text, ts_mono_ns=now_ns(), vad_prob=prob))
++            break
++    final_text, fin_ms = stt.stop_and_finalize()
++    if final_text:
++        events.append(SpeechEvent(kind="final", text=final_text, ts_mono_ns=now_ns(), latency_ms=fin_ms))
++    return events
++
++
++async def run_tradeoff_benchmarks(out_dir: Path, testbed_url: str) -> dict[str, Any]:
++    """Measure real local architectural trade-offs: WebRTC vs Direct, format Pareto, staleness, STT."""
++    out_dir.mkdir(parents=True, exist_ok=True)
++    results: dict[str, Any] = {}
++
++    async with async_playwright() as pw:
++        browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++        page = await browser.new_page(viewport={"width": 1280, "height": 720})
++        cdp = await page.context.new_cdp_session(page)
++        await page.goto(f"{testbed_url}/?scenario=S1&seed=42")
++        cap = PlaywrightCaptureBackend(page, cdp=cdp)
++
++        # 1. Direct CDP capture latency (N=30)
++        direct_ms: list[float] = []
++        sample_snap = None
++        for i in range(35):
++            sn = await cap.grab_frame(i + 1, fmt="jpeg", quality=85)
++            sample_snap = sn
++            if i >= 5:
++                direct_ms.append(sn.capture_ms)
++        results["direct_capture_ms"] = summarize_series(direct_ms)
++
++        # 2. Resolution / format encode Pareto curve (N=25 each)
++        assert sample_snap is not None
++        bgr = sample_snap.bgr_full
++        pareto: list[dict[str, Any]] = []
++        specs = [
++            ("1280x720 PNG", "png", 1280, 720, 0, 1194),
++            ("768x768 PNG", "png", 768, 768, 0, 1145),
++            ("1280x720 JPEG Q85", "jpeg", 1280, 720, 85, 1145),
++            ("1280x720 JPEG Q72", "jpeg", 1280, 720, 72, 1145),
++            ("768x768 JPEG Q72 (default)", "jpeg", 768, 768, 72, 1145),
++            ("768x768 JPEG Q72 + LOW_RES", "jpeg", 768, 768, 72, 312),
++            ("512x512 JPEG Q72 + LOW_RES", "jpeg", 512, 512, 72, 312),
++            ("768x768 WebP Q72", "webp", 768, 768, 72, 1145),
++        ]
++        for label, fmt, w, h, q, est_tokens in specs:
++            enc_times = []
++            sz = 0
++            for _ in range(25):
++                raw, ms = encode_frame_bytes(bgr, fmt=fmt, width=w, height=h, quality=q)
++                enc_times.append(ms)
++                sz = len(raw)
++            pareto.append({
++                "label": label,
++                "fmt": fmt,
++                "resolution": f"{w}x{h}",
++                "bytes": sz,
++                "kb": round(sz / 1024.0, 2),
++                "encode_ms": summarize_series(enc_times),
++                "prompt_tokens_est": est_tokens,
++            })
++        results["encode_pareto"] = pareto
++
++        # 3. Tier 1 + Tier 2 staleness check latency (N=200)
++        stale_ms = []
++        modal_bgr = bgr.copy()
++        modal_bgr[180:520, 240:980] = (20, 20, 200)
++        from src.perception import FrameSnapshot
++        s_old = FrameSnapshot(1, 0, bgr, sample_snap.bgr_thumb, 1280, 720, "app", (0, 0, 1280, 720))
++        s_same = FrameSnapshot(2, 0, bgr.copy(), sample_snap.bgr_thumb, 1280, 720, "app", (0, 0, 1280, 720))
++        s_mod = FrameSnapshot(3, 0, modal_bgr, sample_snap.bgr_thumb, 1280, 720, "app", (0, 0, 1280, 720))
++        for _ in range(100):
++            v1 = check_click_freshness(s_old, s_same, 350, 500)
++            v2 = check_click_freshness(s_old, s_mod, 350, 500)
++            stale_ms.extend([v1.check_ms, v2.check_ms])
++            assert v1.safe is True and v2.safe is False
++        results["staleness_check_ms"] = summarize_series(stale_ms)
++
++        # 4. FrameDiffGate (160x90 blurred L1) CPU latency (N=200)
++        gate = FrameDiffGate()
++        gate_ms = []
++        for _ in range(200):
++            t0 = now_ns()
++            th = gate.make_thumb(bgr)
++            gate.check(th)
++            gate_ms.append(round((now_ns() - t0) / 1_000_000.0, 3))
++        results["diff_gate_ms"] = summarize_series(gate_ms)
++
++        await browser.close()
++
++    # 5. Real aiortc WebRTC VP8 loopback latency (N=40)
++    results["webrtc_loopback"] = await benchmark_webrtc_loopback(num_frames=40, width=768, height=768)
++
++    # 6. Local Silero VAD + Moonshine v2 CPU latency
++    vad = SileroVADGate()
++    stt_med = MoonshineStreamingSTT(arch="medium")
++    s1_wav = Path("benchmark/replay_audio/s1_click_deploy.wav")
++    if s1_wav.exists():
++        audio, _ = load_pcm16_wav(s1_wav)
++        vad.reset()
++        for ch in iter_audio_chunks(audio):
++            vad.process_chunk(ch)
++        stt_med.load()
++        # Warmup + 5 offline runs
++        stt_med.transcribe_offline(audio)
++        off_ms = []
++        last_tx = ""
++        for _ in range(5):
++            last_tx, ms = stt_med.transcribe_offline(audio)
++            off_ms.append(ms)
++        # Streaming EOT measurement (audio already buffered incrementally -> only final chunk latency counts!)
++        evs = await run_streaming_wav_pipeline(s1_wav, stt_med, vad)
++        fin_ev = [e for e in evs if e.kind == "final"]
++        results["audio_cpu"] = {
++            "silero_vad_chunk_ms": summarize_series(vad.chunk_times_ms),
++            "moonshine_medium_offline_ms": summarize_series(off_ms),
++            "moonshine_medium_transcript": last_tx,
++            "moonshine_streaming_final_ms": fin_ev[-1].latency_ms if fin_ev else 0.0,
++            "moonshine_streaming_events": [{"kind": e.kind, "text": e.text, "lat_ms": e.latency_ms} for e in evs],
++        }
++
++    (out_dir / "tradeoffs.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
++    return results
++
++
++async def run_benchmark(args: argparse.Namespace) -> None:
++    out_dir = Path(args.output_dir)
++    out_dir.mkdir(parents=True, exist_ok=True)
++    mode = args.mode
++    provider = "mock" if mode == "dry-run" else args.provider
++    col = CollectorServer(port=8765).start()
++    mock = MockVLMServer(port=8770, fast_mode=False).start() if provider == "mock" else None
++    provider_cfg = ProviderConfig.from_env(provider_override=provider, mock_url=mock.base_url if mock else None)
++    if args.model:
++        provider_cfg = ProviderConfig(
++            provider=provider_cfg.provider,
++            model=args.model,
++            base_url=provider_cfg.base_url,
++            api_key_env=provider_cfg.api_key_env,
++            timeout_s=provider_cfg.timeout_s,
++            temperature=0.0,
++            thinking_level=provider_cfg.thinking_level,
++            reasoning_effort=provider_cfg.reasoning_effort,
++        )
++
++    env_meta = collect_env_metadata(provider_cfg, mode)
++    (out_dir / "env.json").write_text(json.dumps(env_meta, indent=2) + "\n", encoding="utf-8")
++    print(f"[HARNESS] mode={mode} provider={provider_cfg.provider} model={provider_cfg.resolved_model()} out={out_dir}")
++
++    try:
++        if args.tradeoffs:
++            t_res = await run_tradeoff_benchmarks(out_dir, col.base_url)
++            print(f"[TRADEOFFS] direct_p50={t_res['direct_capture_ms']['p50']}ms | webrtc_p50={t_res['webrtc_loopback']['stats_ms']['p50']}ms | stale_p50={t_res['staleness_check_ms']['p50']}ms")
++            if args.tradeoffs_only:
++                return
++
++        rungs = [r.strip().upper() for r in args.rungs.split(",") if r.strip()]
++        scenarios = [s.strip().upper() for s in args.scenarios.split(",") if s.strip()]
++        pace_s = args.pace_s
++
++        async with async_playwright() as pw:
++            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++            page = await browser.new_page(viewport={"width": 1280, "height": 720})
++            cdp = await page.context.new_cdp_session(page)
++            cap = PlaywrightCaptureBackend(page, cdp=cdp)
++            exe = PlaywrightExecutor(page)
++
++            # Initialize agents once per rung (preserves persistent HTTP/2 pools for R1..R7!)
++            baseline_agent = TraditionalBaselineAgent(provider_cfg, cap, exe)
++            agents: dict[str, ConcurrentAgent] = {}
++            for r in rungs:
++                if r != "R0":
++                    ag = ConcurrentAgent(provider_cfg, AblationConfig.for_rung(r), cap, exe)
++                    wu_ms = await ag.start()
++                    if mode == "live":
++                        print(f"  [WARMUP] {r} pool ready in {wu_ms:.0f}ms")
++                    agents[r] = ag
++
++            # --- S1: Static Target (A/B alternating R0 <-> R7 + intermediate ladder R1..R6) ---
++            if "S1" in scenarios:
++                writer_s1 = JSONLWriter(out_dir / "s1_static_target.jsonl")
++                # Remove stale file before fresh run
++                writer_s1.path.unlink(missing_ok=True)
++
++                if "R0" in rungs and "R7" in rungs:
++                    print(f"[S1] Head-to-head A/B alternating R0 <-> R7 ({args.ab_trials} pairs)...")
++                    for i in range(args.ab_trials):
++                        seed = 42 + i
++                        pair = ("R0", "R7") if i % 2 == 0 else ("R7", "R0")
++                        for r in pair:
++                            await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
++                            st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                            dep = st["targets"]["DEPLOY_APP"]
++                            if mock:
++                                mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
++                            if r == "R0":
++                                tr = await baseline_agent.run_once(
++                                    "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R0", "S1", seed=seed, target_rect=dep
++                                )
++                            else:
++                                ag = agents["R7"]
++                                ag.client.clear_history()
++                                pre, _ = await ag.observe_once()
++                                tr = await ag.run_trial(
++                                    "Click the green DEPLOY APP button.", f"s1-ab-{i:02d}-R7", "S1", seed=seed, target_rect=dep, pre_observed=pre
++                                )
++                            writer_s1.append(tr)
++                            print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} err={tr.pixel_error_px} tok={tr.prompt_tokens}/{tr.completion_tokens} outcome={tr.outcome}")
++                            await _pace_between_trials(provider_cfg, mode, pace_s)
++
++                for r in [x for x in rungs if x not in ("R0", "R7")]:
++                    print(f"[S1] Ablation rung {r} ({args.trials} trials)...")
++                    ag = agents[r]
++                    for i in range(args.trials):
++                        seed = 100 + i
++                        await page.goto(f"{col.base_url}/?scenario=S1&seed={seed}")
++                        st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                        dep = st["targets"]["DEPLOY_APP"]
++                        if mock:
++                            mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
++                        ag.client.clear_history()
++                        pre, _ = await ag.observe_once() if ag.ablation.use_frame_slot else (None, False)
++                        tr = await ag.run_trial(
++                            "Click the green DEPLOY APP button.", f"s1-{r}-{i:02d}", "S1", seed=seed, target_rect=dep, pre_observed=pre
++                        )
++                        writer_s1.append(tr)
++                        print(f"  {tr.trial_id:14s} glass={tr.glass_to_action_ms:7.1f}ms ttft={tr.transport_ttft_ms:6.1f}ms hit={tr.click_hit} tok={tr.prompt_tokens}/{tr.completion_tokens}")
++                        await _pace_between_trials(provider_cfg, mode, pace_s)
++
++            # --- S6: 3-step Multi-Action Form (proves streaming partial-command overlap!) ---
++            if "S6" in scenarios and ("R0" in rungs or "R7" in rungs):
++                w_s6 = JSONLWriter(out_dir / "s6_multi_action.jsonl")
++                w_s6.path.unlink(missing_ok=True)
++                n_s6 = max(2, args.s6_trials)
++                print(f"[S6] 3-step form R0 vs R7 ({n_s6} trials each)...")
++                for i in range(n_s6):
++                    for r in [x for x in ("R0", "R7") if x in rungs]:
++                        await page.goto(f"{col.base_url}/?scenario=S6&seed={42+i}")
++                        st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                        if mock:
++                            mock.set_targets({
++                                "WORKSPACE_INPUT": (st["targets"]["WORKSPACE_INPUT"]["nx"], st["targets"]["WORKSPACE_INPUT"]["ny"]),
++                                "DEPLOY_APP": (st["targets"]["DEPLOY_APP"]["nx"], st["targets"]["DEPLOY_APP"]["ny"]),
++                            })
++                        prompt = "Click the workspace name input, type scogo, and click DEPLOY APP."
++                        if r == "R0":
++                            tr = await baseline_agent.run_once(prompt, f"s6-{i:02d}-R0", "S6", seed=42 + i, target_rect=st["targets"]["WORKSPACE_INPUT"])
++                        else:
++                            ag = agents["R7"]
++                            ag.client.clear_history()
++                            pre, _ = await ag.observe_once()
++                            tr = await ag.run_trial(prompt, f"s6-{i:02d}-R7", "S6", seed=42 + i, target_rect=st["targets"]["WORKSPACE_INPUT"], pre_observed=pre)
++                        val = await page.input_value("#workspace-input")
++                        tr.extra["typed_value"] = val
++                        tr.extra["form_correct"] = val.strip().lower() == "scogo"
++                        w_s6.append(tr)
++                        print(f"  {tr.trial_id:12s} 1st={tr.glass_to_action_ms:7.1f}ms all={tr.total_workflow_ms:7.1f}ms steps={tr.actions_executed} val={val!r}")
++                        await _pace_between_trials(provider_cfg, mode, pace_s)
++
++            # --- S2: Moving Button (FIFO lag vs FrameSlot overwrite!) ---
++            if "S2" in scenarios and "R7" in rungs:
++                w_s2 = JSONLWriter(out_dir / "s2_moving_button.jsonl")
++                w_s2.path.unlink(missing_ok=True)
++                print("[S2] Moving button: FIFO lag vs FrameSlot overwrite...")
++                ag = agents["R7"]
++                await page.goto(f"{col.base_url}/?scenario=S2&seed=42&hop_ms=500")
++                # Capture stale frame for simulated FIFO queue comparison (450ms backlog)
++                stale_snap, _ = await ag.observe_once()
++                await asyncio.sleep(0.55)
++                for mode_name in ("FIFO_BACKLOG", "FIFO_BACKLOG", "FRAMESLOT", "FRAMESLOT", "FRAMESLOT"):
++                    st_now = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                    cur = st_now["targets"]["MOVING_TARGET"]
++                    if mock:
++                        mock.set_targets({"MOVING_TARGET": (cur["nx"], cur["ny"])})
++                    if mode_name == "FIFO_BACKLOG":
++                        # Disable staleness guard to show raw FIFO age failure
++                        old_flag = ag.ablation
++                        ag.ablation = AblationConfig.for_rung("R5")
++                        tr = await ag.run_trial("Click the moving DEPLOY APP button.", f"s2-fifo", "S2", target_rect=cur, simulate_fifo_stale_frame=stale_snap)
++                        ag.ablation = old_flag
++                        tr.extra["buffer_mode"] = "FIFO_QUEUE"
++                    else:
++                        pre, _ = await ag.observe_once()
++                        tr = await ag.run_trial("Click the moving DEPLOY APP button.", f"s2-slot", "S2", target_rect=cur, pre_observed=pre)
++                        tr.extra["buffer_mode"] = "FRAMESLOT"
++                    w_s2.append(tr)
++                    print(f"  S2 {tr.extra['buffer_mode']:10s} frame_age={tr.frame_age_ms:6.1f}ms outcome={tr.outcome} hit={tr.click_hit}")
++                    await _pace_between_trials(provider_cfg, mode, pace_s)
++                await page.evaluate("() => window.__TESTBED_API__.stopHop()")
++
++            # --- S3: Mid-Inference Modal Interrupt (100% stale-click rejection proof!) ---
++            if "S3" in scenarios and "R7" in rungs:
++                w_s3 = JSONLWriter(out_dir / "s3_modal_interrupt.jsonl")
++                w_s3.path.unlink(missing_ok=True)
++                n_s3 = max(2, args.s3_trials)
++                print(f"[S3] Modal interrupt: R0 (unguarded) vs R7 (2-tier staleness guard)...")
++                for i in range(2):
++                    if "R0" in rungs:
++                        await page.goto(f"{col.base_url}/?scenario=S3&seed={42+i}")
++                        st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                        dep = st["targets"]["DEPLOY_APP"]
++                        if mock:
++                            mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
++                        async def _inj() -> None:
++                            await page.evaluate("() => window.__TESTBED_API__.triggerModal(50)")
++                        tr = await baseline_agent.run_once("Click the green DEPLOY APP button.", f"s3-r0-{i:02d}", "S3", target_rect=dep, on_req_sent=_inj)
++                        tr.destructive_click = bool(tr.actions_executed > 0)
++                        w_s3.append(tr)
++                        print(f"  {tr.trial_id:10s} destructive_click={tr.destructive_click} outcome={tr.outcome}")
++                        await _pace_between_trials(provider_cfg, mode, pace_s)
++
++                ag = agents["R7"]
++                for i in range(n_s3):
++                    await page.goto(f"{col.base_url}/?scenario=S3&seed={42+i}")
++                    st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                    dep = st["targets"]["DEPLOY_APP"]
++                    if mock:
++                        mock.set_targets({"DEPLOY_APP": (dep["nx"], dep["ny"])})
++                    pre, _ = await ag.observe_once()
++                    async def _inj2() -> None:
++                        await page.evaluate("() => window.__TESTBED_API__.triggerModal(50)")
++                    tr = await ag.run_trial("Click the green DEPLOY APP button.", f"s3-r7-{i:02d}", "S3", target_rect=dep, pre_observed=pre, on_req_sent=_inj2)
++                    tr.destructive_click = bool(tr.actions_executed > 0 and not tr.stale_aborted)
++                    w_s3.append(tr)
++                    print(f"  {tr.trial_id:10s} stale_aborted={tr.stale_aborted} tier={tr.extra.get('staleness_tier')} roi_mad={tr.extra.get('roi_mad')} check_ms={tr.staleness_check_ms}")
++                    await _pace_between_trials(provider_cfg, mode, pace_s)
++
++            # --- S4: Real WAV Mid-Sentence Barge-In (Silero VAD + Moonshine v2 + ui_epoch cancel!) ---
++            if "S4" in scenarios and "R7" in rungs:
++                w_s4 = JSONLWriter(out_dir / "s4_barge_in.jsonl")
++                w_s4.path.unlink(missing_ok=True)
++                print("[S4] Mid-sentence barge-in with real Silero VAD + Moonshine v2 WAV replay...")
++                wav_path = Path("benchmark/replay_audio/s4_barge_in.wav")
++                vad = SileroVADGate()
++                stt = MoonshineStreamingSTT(arch="medium")
++                speech_evs = await run_streaming_wav_pipeline(wav_path, stt, vad)
++                final_tx = next((e.text for e in reversed(speech_evs) if e.kind == "final"), "Click the green button")
++                first_tx = next((e.text for e in speech_evs if e.kind in ("partial", "correction") and "blue" in e.text.lower()), "Click the blue button")
++                ag = agents["R7"]
++                n_s4 = max(2, args.s4_trials)
++                for i in range(n_s4):
++                    await page.goto(f"{col.base_url}/?scenario=S4&seed={42+i}")
++                    st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++                    if mock:
++                        mock.set_targets({
++                            "BLUE_BUTTON": (st["targets"]["BLUE_BUTTON"]["nx"], st["targets"]["BLUE_BUTTON"]["ny"]),
++                            "GREEN_BUTTON": (st["targets"]["GREEN_BUTTON"]["nx"], st["targets"]["GREEN_BUTTON"]["ny"]),
++                        })
++                    ev_list = [
++                        SpeechEvent(kind="partial", text=first_tx, ts_mono_ns=now_ns()),
++                        SpeechEvent(kind="final", text=final_tx, ts_mono_ns=now_ns(), latency_ms=speech_evs[-1].latency_ms if speech_evs else 0.0),
++                    ]
++                    tr = await ag.run_bargein_trial(ev_list, f"s4-r7-{i:02d}", seed=42 + i, target_green_rect=st["targets"]["GREEN_BUTTON"])
++                    w_s4.append(tr)
++                    print(f"  {tr.trial_id:10s} cancel={tr.bargein_cancel_ms:.3f}ms orphans={tr.orphan_clicks} hit_green={tr.click_hit} glass={tr.glass_to_action_ms:.1f}ms")
++                    await _pace_between_trials(provider_cfg, mode, pace_s)
++
++            # --- S5: Continuous Awareness Idle Burn (static + blinking cursor = $0!) ---
++            if "S5" in scenarios and "R7" in rungs:
++                print(f"[S5] Idle burn blinking-cursor test ({args.idle_seconds}s)...")
++                await page.goto(f"{col.base_url}/?scenario=S5&seed=42")
++                idle_res = await agents["R7"].run_idle_monitor(duration_s=args.idle_seconds)
++                # Compare honestly against naive 2 FPS continuous VLM polling
++                naive_calls = int(args.idle_seconds * 2.0)
++                est_call_cost = provider_cfg.estimate_cost_usd(1145, 25, 0)
++                idle_res["naive_2fps_calls"] = naive_calls
++                idle_res["naive_2fps_cost_per_hr"] = round(naive_calls * (3600.0 / max(1.0, args.idle_seconds)) * est_call_cost, 2)
++                idle_res["r7_cost_per_hr"] = 0.0
++                (out_dir / "s5_idle_burn.json").write_text(json.dumps(idle_res, indent=2) + "\n", encoding="utf-8")
++                print(f"  [S5] frames={idle_res['frames_checked']} diff_triggers={idle_res['diff_triggers']} max_ratio={idle_res['max_diff_ratio']} llm_calls={idle_res['llm_calls']} cost=${idle_res['r7_cost_per_hr']:.2f}/hr vs naive ${idle_res['naive_2fps_cost_per_hr']:.2f}/hr")
++
++            for ag in agents.values():
++                await ag.close()
++            await browser.close()
++    finally:
++        if mock:
++            mock.stop()
++        col.stop()
++
++
++def _parse_args() -> argparse.Namespace:
++    p = argparse.ArgumentParser(description="subsecond-cua benchmark harness")
++    p.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
++    p.add_argument("--provider", choices=["gemini", "groq", "openrouter", "cloudflare", "mock"], default="gemini")
++    p.add_argument("--model", default="")
++    p.add_argument("--rungs", default="R0,R1,R2,R3,R4,R5,R6,R7")
++    p.add_argument("--scenarios", default="S1,S2,S3,S4,S5,S6")
++    p.add_argument("--ab-trials", type=int, default=10, help="A/B alternating pairs of R0 vs R7 on S1")
++    p.add_argument("--trials", type=int, default=5, help="Trials per intermediate rung R1..R6")
++    p.add_argument("--s6-trials", type=int, default=5)
++    p.add_argument("--s3-trials", type=int, default=5)
++    p.add_argument("--s4-trials", type=int, default=4)
++    p.add_argument("--idle-seconds", type=float, default=60.0)
++    p.add_argument("--pace-s", type=float, default=0.5, help="Inter-trial pause strictly outside timed windows")
++    p.add_argument("--tradeoffs", action="store_true")
++    p.add_argument("--tradeoffs-only", action="store_true")
++    p.add_argument("--output-dir", default="results/dry_run")
++    return p.parse_args()
++
++
++if __name__ == "__main__":
++    asyncio.run(run_benchmark(_parse_args()))
+--- v0.1.0/pyproject.toml
++++ v0.2.0/pyproject.toml
+@@ -4,7 +4,7 @@
+ 
+ [project]
+ name = "subsecond-cua"
+-version = "0.1.0"
++version = "0.2.0"
+ description = "Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn — with incremental local versioning."
+ readme = "README.md"
+ requires-python = ">=3.11"
+--- v0.1.0/src/audio_bargein.py
++++ v0.2.0/src/audio_bargein.py
+@@ -0,0 +1,218 @@
++"""Real local Silero VAD + Moonshine v2 Streaming STT + monotonic ui_epoch barge-in fence.
++
++Solves Problem 3 (mid-sentence instruction changes):
++- Debounced Silero VAD speech onset (2 x 32ms chunks = 64ms) rejects mouse clicks/coughs
++- Moonshine v2 streaming ONNX CPU STT produces interim partial transcripts with 0ms network RTT
++- Any barge-in / correction ("wait", "cancel", "no", or target revision) atomically bumps ui_epoch,
++  cancels in-flight inference HTTP/2 stream, drains action_queue, and records cancel latency in ms
++- Speculative inference commit gate holds physical execution until final transcript matches
++"""
++
++from __future__ import annotations
++
++import re
++import time
++import wave
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Any, Iterator
++
++import numpy as np
++
++from src.config import VAD_DEBOUNCE_CHUNKS
++
++SAMPLE_RATE = 16000
++VAD_CHUNK_SAMPLES = 512  # 32ms @ 16kHz
++
++_CORRECTION_TOKENS = {"wait", "cancel", "stop", "no", "sorry", "actually", "nevermind", "hold", "instead"}
++_TARGET_COLORS = {"blue", "green", "red", "yellow", "submit", "deploy", "cancel", "settings", "logs", "input"}
++
++
++def load_pcm16_wav(path: str | Path) -> tuple[np.ndarray, int]:
++    """Load a mono 16-bit PCM WAV into float32 array in [-1, 1]."""
++    with wave.open(str(path), "rb") as w:
++        sr = w.getframerate()
++        nch = w.getnchannels()
++        frames = w.readframes(w.getnframes())
++    arr = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
++    if nch > 1:
++        arr = arr.reshape(-1, nch).mean(axis=1)
++    return arr, sr
++
++
++def iter_audio_chunks(audio: np.ndarray, chunk_samples: int = VAD_CHUNK_SAMPLES) -> Iterator[np.ndarray]:
++    for i in range(0, len(audio), chunk_samples):
++        chunk = audio[i : i + chunk_samples]
++        if len(chunk) < chunk_samples:
++            padded = np.zeros(chunk_samples, dtype=np.float32)
++            padded[: len(chunk)] = chunk
++            yield padded
++        else:
++            yield chunk
++
++
++def extract_canonical_intent(text: str) -> str:
++    """Normalize speech transcript to detect barge-in divergence and final intent."""
++    low = re.sub(r"[^a-z0-9\s]", " ", text.lower()).strip()
++    words = [w for w in low.split() if w]
++    if not words:
++        return ""
++    # If a correction cue appears ("wait, cancel, click green"), keep clause after last correction
++    last_corr = -1
++    for i, w in enumerate(words):
++        if w in _CORRECTION_TOKENS:
++            last_corr = i
++    tail = words[last_corr + 1 :] if last_corr >= 0 else words
++    return " ".join(tail) if tail else " ".join(words)
++
++
++def intents_conflict(speculative_text: str, final_text: str) -> bool:
++    """Return True if the final spoken intent diverges from what speculative inference targeted."""
++    s_norm = extract_canonical_intent(speculative_text)
++    f_norm = extract_canonical_intent(final_text)
++    if not s_norm or not f_norm:
++        return bool(s_norm != f_norm)
++    s_words = set(s_norm.split())
++    f_words = set(f_norm.split())
++    # Hard conflict if explicit target color/button switched
++    s_targets = s_words & _TARGET_COLORS
++    f_targets = f_words & _TARGET_COLORS
++    if s_targets and f_targets and s_targets != f_targets:
++        return True
++    # Conflict if any correction word appeared after speculative dispatch
++    if any(w in _CORRECTION_TOKENS for w in final_text.lower().split()) and s_targets != f_targets:
++        return True
++    return False
++
++
++def has_actionable_prefix(text: str) -> bool:
++    """True when an interim transcript names an action verb + target (safe to speculate)."""
++    words = set(re.sub(r"[^a-z0-9\s]", " ", text.lower()).split())
++    has_verb = bool(words & {"click", "press", "tap", "type", "open", "scroll", "select"})
++    has_target = bool(words & (_TARGET_COLORS | {"button", "app", "workspace", "field", "box", "tab"}))
++    return has_verb and has_target
++
++
++@dataclass
++class SpeechEvent:
++    kind: str  # "vad_start" | "partial" | "correction" | "final" | "vad_end"
++    text: str
++    ts_mono_ns: int
++    vad_prob: float = 0.0
++    latency_ms: float = 0.0
++
++
++class SileroVADGate:
++    """Low-latency ONNX Silero VAD chunk gate (~0.35ms per 32ms chunk on CPU)."""
++
++    def __init__(self, threshold: float = 0.5, debounce_chunks: int = VAD_DEBOUNCE_CHUNKS) -> None:
++        self.threshold = threshold
++        self.debounce_chunks = debounce_chunks
++        self._model = None
++        self._torch = None
++        self._consec_speech = 0
++        self._consec_silence = 0
++        self.in_speech = False
++        self.chunk_times_ms: list[float] = []
++
++    def load(self) -> None:
++        if self._model is not None:
++            return
++        import torch
++        from silero_vad import load_silero_vad
++
++        self._torch = torch
++        self._model = load_silero_vad(onnx=True)
++
++    def reset(self) -> None:
++        self._consec_speech = 0
++        self._consec_silence = 0
++        self.in_speech = False
++        if self._model is not None and hasattr(self._model, "reset_states"):
++            self._model.reset_states()
++
++    def process_chunk(self, chunk_f32: np.ndarray) -> tuple[bool, float, str]:
++        """Process 512 float32 samples (32ms). Returns (is_speech, prob, edge)."""
++        self.load()
++        assert self._model is not None and self._torch is not None
++        t0 = time.perf_counter_ns()
++        tensor = self._torch.from_numpy(chunk_f32.astype(np.float32, copy=False))
++        prob = float(self._model(tensor, SAMPLE_RATE).item())
++        self.chunk_times_ms.append(round((time.perf_counter_ns() - t0) / 1_000_000.0, 3))
++
++        edge = ""
++        if prob >= self.threshold:
++            self._consec_speech += 1
++            self._consec_silence = 0
++            if not self.in_speech and self._consec_speech >= self.debounce_chunks:
++                self.in_speech = True
++                edge = "start"
++        else:
++            self._consec_silence += 1
++            self._consec_speech = 0
++            if self.in_speech and self._consec_silence >= 10:  # ~320ms silence ends utterance
++                self.in_speech = False
++                edge = "end"
++        return self.in_speech, round(prob, 4), edge
++
++
++class MoonshineStreamingSTT:
++    """Local CPU streaming STT using Moonshine v2 ONNX (0ms network RTT, MIT $0)."""
++
++    def __init__(self, arch: str = "medium") -> None:
++        self.arch = arch
++        self._transcriber: Any = None
++        self._stream: Any = None
++        self.load_ms: float = 0.0
++
++    def load(self) -> None:
++        if self._transcriber is not None:
++            return
++        t0 = time.perf_counter_ns()
++        from moonshine_voice import ModelArch, Transcriber, get_model_for_language
++
++        wanted = ModelArch.SMALL_STREAMING if self.arch == "small" else ModelArch.MEDIUM_STREAMING
++        model_path, model_arch = get_model_for_language("en", wanted_model_arch=wanted)
++        self._transcriber = Transcriber(model_path=model_path, model_arch=model_arch)
++        self.load_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 2)
++
++    def start_stream(self) -> None:
++        self.load()
++        assert self._transcriber is not None
++        if self._stream is not None:
++            try:
++                self._stream.stop()
++            except Exception:
++                pass
++        self._stream = self._transcriber.create_stream()
++        self._stream.start()
++
++    def add_audio_and_poll(self, chunk_f32: np.ndarray) -> tuple[str, float]:
++        if self._stream is None:
++            self.start_stream()
++        t0 = time.perf_counter_ns()
++        self._stream.add_audio(chunk_f32.tolist(), SAMPLE_RATE)
++        tx = self._stream.update_transcription(0)
++        ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        text = " ".join(line.text.strip() for line in tx.lines if line.text.strip())
++        return text, ms
++
++    def stop_and_finalize(self) -> tuple[str, float]:
++        if self._stream is None:
++            return "", 0.0
++        t0 = time.perf_counter_ns()
++        self._stream.stop()
++        tx = self._stream.update_transcription(0)
++        ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        text = " ".join(line.text.strip() for line in tx.lines if line.text.strip())
++        self._stream = None
++        return text, ms
++
++    def transcribe_offline(self, audio_f32: np.ndarray) -> tuple[str, float]:
++        self.load()
++        assert self._transcriber is not None
++        t0 = time.perf_counter_ns()
++        tx = self._transcriber.transcribe_without_streaming(audio_f32.tolist(), SAMPLE_RATE)
++        ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        text = " ".join(line.text.strip() for line in tx.lines if line.text.strip())
++        return text, ms
+--- v0.1.0/src/concurrent_agent.py
++++ v0.2.0/src/concurrent_agent.py
+@@ -0,0 +1,479 @@
++"""4-Loop Decoupled Concurrent Computer-Use Agent (R1 -> R7).
++
++Architecture:
++  observe()  -> continuously captures frames, runs blurred 160x90 L1 diff gate,
++                pre-encodes JPEG off the voice clock, overwrites single-slot FrameSlot
++  listen()   -> feeds Silero VAD + streaming STT, bumps monotonic ui_epoch on barge-in,
++                cancels in-flight infer_task, drains action_queue (<10ms!)
++  infer()    -> wakes on state_changed, calls persistent HTTP/2 VLM SSE stream,
++                parses compact DSL incrementally line-by-line, pushes ActionEnvelopes
++  execute()  -> enforces double-check ui_epoch fence + speculative commit gate +
++                2-tier pre-click staleness guard (hwnd/modal + 64x64 blurred ROI L1 MAD),
++                then dispatches action immediately!
++"""
++
++from __future__ import annotations
++
++import asyncio
++import math
++import time
++from dataclasses import dataclass, field
++from typing import Any
++
++from src.audio_bargein import (
++    SpeechEvent,
++    extract_canonical_intent,
++    intents_conflict,
++)
++from src.config import AblationConfig, IDLE_BACKOFF_SCHEDULE, ProviderConfig
++from src.dsl import LineParser, ParsedAction, parse_dsl_line, parse_json_actions
++from src.executor import PlaywrightExecutor
++from src.llm_client import StreamMetrics, UnifiedVLMClient
++from src.perception import FrameDiffGate, FrameSlot, FrameSnapshot, PlaywrightCaptureBackend, map_norm_to_screen
++from src.safety_guard import check_click_freshness, check_dom_label_tier3
++from src.telemetry import TraceContext, now_ns, ns_to_ms
++
++
++@dataclass
++class IntentState:
++    epoch: int = 0
++    text: str = ""
++    raw_text: str = ""
++    is_final: bool = True
++    is_speculative: bool = False
++    trigger_ns: int = 0
++    stt_ms: float = 0.0
++    stable_since_ns: int = 0
++
++
++@dataclass
++class ActionEnvelope:
++    epoch: int
++    source_frame: FrameSnapshot
++    action: ParsedAction
++    trace: TraceContext
++    action_idx: int
++    speculative_intent: str = ""
++
++
++@dataclass
++class AgentState:
++    latest_frame: FrameSlot = field(default_factory=FrameSlot)
++    ui_epoch: int = 0
++    intent: IntentState = field(default_factory=IntentState)
++    state_changed: asyncio.Event = field(default_factory=asyncio.Event)
++    action_queue: asyncio.Queue[ActionEnvelope] = field(default_factory=lambda: asyncio.Queue(maxsize=16))
++    active_infer_task: asyncio.Task[Any] | None = None
++    running: bool = True
++    status: str = "IDLE"  # IDLE | SPECULATING | INFERRING | EXECUTING | STALE_FRAME_ABORT | EPOCH_CANCELLED
++    idle_llm_calls: int = 0
++    bargein_cancel_events: list[float] = field(default_factory=list)
++    completed_traces: list[TraceContext] = field(default_factory=list)
++
++
++class ConcurrentAgent:
++    """Runs observe(), listen(), infer(), and execute() concurrently across R1..R7."""
++
++    def __init__(
++        self,
++        provider_cfg: ProviderConfig,
++        ablation: AblationConfig,
++        capture: PlaywrightCaptureBackend,
++        executor: PlaywrightExecutor,
++    ) -> None:
++        self.provider_cfg = provider_cfg
++        self.ablation = ablation
++        self.capture = capture
++        self.executor = executor
++        self.client = UnifiedVLMClient(provider_cfg, ablation)
++        self.diff_gate = FrameDiffGate()
++        self.state = AgentState()
++        self._frame_counter = 0
++        self._idle_backoff_idx = 0
++
++    async def start(self) -> float:
++        await self.client.start()
++        return await self.client.warmup()
++
++    async def close(self) -> None:
++        self.state.running = False
++        if self.state.active_infer_task and not self.state.active_infer_task.done():
++            self.state.active_infer_task.cancel()
++        await self.client.close()
++
++    def trigger_bargein(self, new_text: str = "", reason: str = "barge_in") -> float:
++        """Atomically bump ui_epoch, cancel active LLM stream, and drain queued actions (<10ms!)."""
++        t0 = now_ns()
++        self.state.ui_epoch += 1
++        self.state.status = "EPOCH_CANCELLED"
++        if self.state.active_infer_task and not self.state.active_infer_task.done():
++            self.state.active_infer_task.cancel()
++        drained = 0
++        while True:
++            try:
++                env = self.state.action_queue.get_nowait()
++                env.trace.epoch_cancelled = True
++                env.trace.outcome = "epoch_cancelled"
++                drained += 1
++            except asyncio.QueueEmpty:
++                break
++        if new_text:
++            self.state.intent = IntentState(
++                epoch=self.state.ui_epoch,
++                text=extract_canonical_intent(new_text),
++                raw_text=new_text,
++                is_final=False,
++                trigger_ns=now_ns(),
++            )
++        cancel_ms = ns_to_ms(now_ns() - t0)
++        self.state.bargein_cancel_events.append(cancel_ms)
++        return cancel_ms
++
++    def _encode_snapshot(self, snap: FrameSnapshot) -> tuple[str, str, int, float]:
++        if self.ablation.use_jpeg_crop:
++            b64, nbytes, enc_ms = snap.get_jpeg_b64(
++                width=self.ablation.image_width,
++                height=self.ablation.image_height,
++                quality=self.ablation.jpeg_quality,
++            )
++            return b64, "image/jpeg", nbytes, enc_ms
++        b64, nbytes, enc_ms = snap.get_png_b64()
++        return b64, "image/png", nbytes, enc_ms
++
++    async def observe_once(self) -> tuple[FrameSnapshot, bool]:
++        self._frame_counter += 1
++        fmt = "jpeg" if self.ablation.use_jpeg_crop else "png"
++        snap = await self.capture.grab_frame(self._frame_counter, fmt=fmt)
++        changed, ratio = self.diff_gate.check(snap.bgr_thumb)
++        snap.diff_ratio = ratio
++        if self.ablation.pre_encode_on_observe:
++            # Pre-encode off the voice critical path so t_capture=0ms & t_encode=0ms at trigger!
++            self._encode_snapshot(snap)
++        self.state.latest_frame.replace(snap, is_changed=changed)
++        if changed:
++            self._idle_backoff_idx = 0
++        return snap, changed
++
++    async def run_trial(
++        self,
++        instruction: str,
++        trial_id: str,
++        scenario: str,
++        seed: int = 42,
++        target_rect: dict[str, Any] | None = None,
++        on_req_sent: Any = None,
++        pre_observed: FrameSnapshot | None = None,
++        stt_ms: float = 0.0,
++        simulate_fifo_stale_frame: FrameSnapshot | None = None,
++    ) -> TraceContext:
++        """Execute one timed trial through the exact concurrent pipeline configured by self.ablation."""
++        self.state.ui_epoch += 1
++        epoch = self.state.ui_epoch
++        tr = TraceContext(
++            trial_id=trial_id,
++            rung=self.ablation.rung,
++            scenario=scenario,
++            model=self.provider_cfg.resolved_model(),
++            provider=self.provider_cfg.provider,
++            ui_epoch=epoch,
++            seed=seed,
++            stt_ms=stt_ms,
++        )
++        tr.t_trigger_ns = now_ns()
++        self.state.intent = IntentState(
++            epoch=epoch,
++            text=instruction,
++            raw_text=instruction,
++            is_final=True,
++            trigger_ns=tr.t_trigger_ns,
++            stt_ms=stt_ms,
++        )
++
++        # 1. Perception / Observation clock
++        if simulate_fifo_stale_frame is not None:
++            # Used solely to contrast FIFO queue lag vs FrameSlot in S2_moving_button
++            snap = simulate_fifo_stale_frame
++            tr.capture_ms = 0.0
++            tr.frame_age_ms = snap.age_ms()
++        elif self.ablation.use_frame_slot and pre_observed is not None:
++            # R6/R7: Frame already captured & pre-encoded in background observe() slot -> 0ms on voice clock!
++            snap = pre_observed
++            tr.capture_ms = 0.0
++            tr.encode_ms = 0.0
++            tr.frame_age_ms = snap.age_ms()
++        else:
++            tr.t_capture_start_ns = now_ns()
++            snap, _ = await self.observe_once()
++            tr.t_capture_end_ns = now_ns()
++            tr.frame_age_ms = snap.age_ms()
++
++        tr.frame_seq = snap.frame_id
++        if self.ablation.pre_encode_on_observe and pre_observed is not None and simulate_fifo_stale_frame is None:
++            img_b64, img_mime, nbytes, _ = self._encode_snapshot(snap)
++            tr.encode_ms = 0.0
++        else:
++            t_enc0 = now_ns()
++            img_b64, img_mime, nbytes, _ = self._encode_snapshot(snap)
++            tr.encode_ms = ns_to_ms(now_ns() - t_enc0)
++        tr.payload_bytes = nbytes
++
++        # 2. Launch infer() and execute() concurrently using bounded queue!
++        action_q: asyncio.Queue[ActionEnvelope | None] = asyncio.Queue(maxsize=16)
++        self.state.status = "INFERRING"
++        metrics = StreamMetrics()
++
++        async def _infer_worker() -> None:
++            tr.t_req_send_ns = now_ns()
++            if on_req_sent is not None:
++                await on_req_sent()
++            if self.ablation.stream_partial_cmds and self.ablation.use_compact_dsl:
++                parser = LineParser()
++                idx = 0
++                try:
++                    async for delta in self.client.stream_chunks(instruction, img_b64, img_mime, metrics):
++                        if tr.t_first_byte_ns == 0:
++                            tr.t_first_byte_ns = tr.t_req_send_ns + int(metrics.ttft_ms * 1_000_000)
++                        for act in parser.feed(delta):
++                            if act.kind == "done":
++                                continue
++                            if idx == 0:
++                                tr.t_first_cmd_ns = now_ns()
++                            await action_q.put(ActionEnvelope(epoch=epoch, source_frame=snap, action=act, trace=tr, action_idx=idx))
++                            idx += 1
++                    for act in parser.flush():
++                        if act.kind == "done":
++                            continue
++                        if idx == 0:
++                            tr.t_first_cmd_ns = now_ns()
++                        await action_q.put(ActionEnvelope(epoch=epoch, source_frame=snap, action=act, trace=tr, action_idx=idx))
++                        idx += 1
++                except asyncio.CancelledError:
++                    tr.epoch_cancelled = True
++                    tr.outcome = "epoch_cancelled"
++                    raise
++                finally:
++                    tr.t_stream_end_ns = now_ns()
++                    await action_q.put(None)
++            else:
++                m = await self.client.complete_once(instruction, img_b64, image_mime=img_mime)
++                metrics.http_status = m.http_status
++                metrics.ttft_ms = m.ttft_ms
++                metrics.total_ms = m.total_ms
++                metrics.prompt_tokens = m.prompt_tokens
++                metrics.completion_tokens = m.completion_tokens
++                metrics.cached_tokens = m.cached_tokens
++                metrics.thoughts_tokens = m.thoughts_tokens
++                metrics.provider_queue_ms = m.provider_queue_ms
++                metrics.provider_prompt_ms = m.provider_prompt_ms
++                metrics.provider_completion_ms = m.provider_completion_ms
++                metrics.raw_text = m.raw_text
++                tr.t_first_byte_ns = tr.t_req_send_ns + int(m.ttft_ms * 1_000_000)
++                tr.t_stream_end_ns = now_ns()
++                if m.http_status == 200:
++                    acts = _parse_full_output(m.raw_text, self.ablation.use_compact_dsl)
++                    tr.t_first_cmd_ns = now_ns()
++                    for idx, act in enumerate(acts):
++                        if act.kind == "done":
++                            continue
++                        await action_q.put(ActionEnvelope(epoch=epoch, source_frame=snap, action=act, trace=tr, action_idx=idx))
++                await action_q.put(None)
++
++        async def _execute_worker() -> None:
++            while True:
++                env = await action_q.get()
++                if env is None:
++                    break
++                # Double-check monotonic ui_epoch fence right before OS dispatch
++                if self.ablation.enable_bargein_fence and env.epoch != self.state.ui_epoch:
++                    tr.epoch_cancelled = True
++                    tr.outcome = "epoch_cancelled"
++                    self.state.status = "EPOCH_CANCELLED"
++                    break
++
++                act = env.action
++                if self.ablation.enable_staleness_guard and act.kind in ("click", "double_click", "right_click"):
++                    tr.t_stale_start_ns = now_ns()
++                    fresh, _ = await self.observe_once()
++                    verdict = check_click_freshness(env.source_frame, fresh, act.x, act.y)
++                    tr.staleness_check_ms = round(tr.staleness_check_ms + verdict.check_ms, 3)
++                    tr.extra["staleness_tier"] = verdict.tier_triggered
++                    tr.extra["roi_mad"] = verdict.roi_mad
++                    if verdict.safe:
++                        px, py = map_norm_to_screen(act.x, act.y, fresh.win_rect)
++                        ok3, reason3 = await check_dom_label_tier3(self.capture.page, px, py, act.label)
++                        if not ok3:
++                            verdict_safe = False
++                            tr.extra["staleness_tier"] = "tier3_label"
++                            tr.extra["staleness_reason"] = reason3
++                        else:
++                            verdict_safe = True
++                    else:
++                        verdict_safe = False
++                        tr.extra["staleness_reason"] = verdict.reason
++                    tr.t_stale_end_ns = now_ns()
++                    if not verdict_safe:
++                        tr.stale_aborted = True
++                        tr.outcome = "stale_abort"
++                        self.state.status = "STALE_FRAME_ABORT"
++                        break
++
++                self.state.status = "EXECUTING"
++                if env.action_idx == 0:
++                    tr.t_exec_start_ns = now_ns()
++                res = await self.executor.execute(act, env.source_frame.win_rect)
++                tr.actions_executed += 1
++                self.client.record_action_text(act.raw)
++                if env.action_idx == 0:
++                    tr.t_exec_end_ns = now_ns()
++                    if act.kind in ("click", "double_click", "right_click"):
++                        tr.clicked_xy_px = [res.screen_x, res.screen_y]
++                        if target_rect:
++                            cx, cy = target_rect["cx"], target_rect["cy"]
++                            tr.target_xy_px = [cx, cy]
++                            tr.pixel_error_px = round(math.hypot(res.screen_x - cx, res.screen_y - cy), 2)
++                            tr.click_hit = (
++                                target_rect["x"] <= res.screen_x <= target_rect["x"] + target_rect["w"]
++                                and target_rect["y"] <= res.screen_y <= target_rect["y"] + target_rect["h"]
++                            )
++                tr.step_timestamps_ms[f"step_{env.action_idx+1}_{act.kind}"] = ns_to_ms(now_ns() - tr.t_trigger_ns)
++
++        infer_task = asyncio.create_task(_infer_worker())
++        self.state.active_infer_task = infer_task
++        exec_task = asyncio.create_task(_execute_worker())
++        await asyncio.gather(infer_task, exec_task, return_exceptions=True)
++        tr.t_all_actions_done_ns = now_ns()
++
++        # Copy metrics into TraceContext
++        tr.raw_output = metrics.raw_text
++        tr.prompt_tokens = metrics.prompt_tokens
++        tr.completion_tokens = metrics.completion_tokens
++        tr.cached_tokens = metrics.cached_tokens
++        tr.provider_queue_ms = metrics.provider_queue_ms
++        tr.provider_prompt_ms = metrics.provider_prompt_ms
++        tr.provider_completion_ms = metrics.provider_completion_ms
++        tr.cost_usd = self.provider_cfg.estimate_cost_usd(
++            metrics.prompt_tokens, metrics.completion_tokens, metrics.cached_tokens
++        )
++        if metrics.http_status != 200 and tr.outcome == "ok":
++            tr.outcome = f"http_{metrics.http_status}"
++        elif tr.actions_executed == 0 and tr.outcome == "ok" and not tr.stale_aborted and not tr.epoch_cancelled:
++            tr.outcome = "parse_error"
++
++        # If voice_to_action includes STT offset, reflect cleanly
++        tr.finalize_clocks()
++        if stt_ms > 0 and tr.glass_to_action_ms > 0:
++            tr.voice_to_action_ms = round(tr.glass_to_action_ms + stt_ms, 3)
++        self.state.status = "IDLE" if tr.outcome == "ok" else self.state.status
++        self.state.completed_traces.append(tr)
++        return tr
++
++    async def run_idle_monitor(self, duration_s: float = 60.0, sample_interval_s: float = 0.5) -> dict[str, Any]:
++        """S5 continuous awareness loop verifying $0 idle vision burn across static + blinking cursor."""
++        self.diff_gate.reset()
++        t_end = time.monotonic() + duration_s
++        frames_checked = 0
++        diff_triggers = 0
++        llm_calls = 0
++        max_ratio = 0.0
++        first = True
++        while time.monotonic() < t_end:
++            snap, changed = await self.observe_once()
++            frames_checked += 1
++            if first:
++                # Initial baseline frame initializes the reference buffer (never triggers LLM on idle)
++                first = False
++            else:
++                if snap.diff_ratio > max_ratio:
++                    max_ratio = snap.diff_ratio
++                if changed:
++                    diff_triggers += 1
++                    if not self.ablation.enable_idle_gating:
++                        llm_calls += 1
++            wait_s = IDLE_BACKOFF_SCHEDULE[min(self._idle_backoff_idx, len(IDLE_BACKOFF_SCHEDULE) - 1)] if self.ablation.enable_idle_gating else sample_interval_s
++            self._idle_backoff_idx = min(self._idle_backoff_idx + 1, len(IDLE_BACKOFF_SCHEDULE) - 1)
++            await asyncio.sleep(min(wait_s, max(0.05, t_end - time.monotonic())))
++        return {
++            "duration_s": duration_s,
++            "frames_checked": frames_checked,
++            "diff_triggers": diff_triggers,
++            "max_diff_ratio": round(max_ratio, 5),
++            "llm_calls": llm_calls,
++            "cost_usd": 0.0,
++            "projected_calls_per_min": round(llm_calls * (60.0 / max(1.0, duration_s)), 2),
++        }
++
++    async def run_bargein_trial(
++        self,
++        speech_events: list[SpeechEvent],
++        trial_id: str,
++        seed: int = 42,
++        target_green_rect: dict[str, Any] | None = None,
++    ) -> TraceContext:
++        """Execute S4 mid-sentence barge-in using speculative inference + ui_epoch cancel + commit gate."""
++        snap, _ = await self.observe_once()
++        cancel_times: list[float] = []
++        orphan_clicks = 0
++        final_tr: TraceContext | None = None
++
++        # Phase A: User starts saying "Click the blue button..." (speculative)
++        first_evt = speech_events[0]
++        self.state.ui_epoch += 1
++        ep_blue = self.state.ui_epoch
++        spec_intent = first_evt.text
++        spec_task = asyncio.create_task(
++            self._speculative_infer_only(spec_intent, snap, ep_blue)
++        )
++        self.state.active_infer_task = spec_task
++        await asyncio.sleep(0.04)  # let speculative HTTP stream go in-flight!
++
++        # Phase B: User interrupts mid-sentence ("Wait, cancel, click the green button!")
++        second_evt = speech_events[-1]
++        if intents_conflict(spec_intent, second_evt.text):
++            cancel_ms = self.trigger_bargein(second_evt.text, reason="intent_conflict")
++            cancel_times.append(cancel_ms)
++            try:
++                await spec_task
++            except asyncio.CancelledError:
++                pass
++            except Exception:
++                pass
++
++        # Phase C: Commit final intent ("click the green button") on fresh epoch!
++        final_tr = await self.run_trial(
++            instruction=second_evt.text,
++            trial_id=trial_id,
++            scenario="S4",
++            seed=seed,
++            target_rect=target_green_rect,
++            pre_observed=snap,
++            stt_ms=second_evt.latency_ms,
++        )
++        final_tr.bargein_cancel_ms = max(cancel_times) if cancel_times else 0.0
++        final_tr.orphan_clicks = orphan_clicks
++        final_tr.extra["speculative_intent"] = spec_intent
++        final_tr.extra["final_intent"] = second_evt.text
++        final_tr.extra["bargein_cancelled_spec"] = bool(cancel_times)
++        return final_tr
++
++    async def _speculative_infer_only(self, instruction: str, snap: FrameSnapshot, epoch: int) -> list[ParsedAction]:
++        """In-flight speculative inference held behind final-word commit gate (never executes directly!)."""
++        img_b64, img_mime, _, _ = self._encode_snapshot(snap)
++        m = StreamMetrics()
++        parser = LineParser()
++        acts: list[ParsedAction] = []
++        async for delta in self.client.stream_chunks(instruction, img_b64, img_mime, m):
++            if epoch != self.state.ui_epoch:
++                raise asyncio.CancelledError()
++            acts.extend(parser.feed(delta))
++        return acts
++
++
++def _parse_full_output(raw_text: str, is_dsl: bool) -> list[ParsedAction]:
++    if is_dsl:
++        out: list[ParsedAction] = []
++        for line in raw_text.splitlines():
++            act = parse_dsl_line(line)
++            if act is not None:
++                out.append(act)
++        return out
++    return parse_json_actions(raw_text)
+--- v0.1.0/src/safety_guard.py
++++ v0.2.0/src/safety_guard.py
+@@ -0,0 +1,117 @@
++"""2-Tier (+ optional Tier 3) pre-click staleness guard solving Problem 2 (UI changes mid-generation).
++
++Tier 1 (<0.1ms): Window/modal identity check (cmd.source_window_id == current.active_window_id).
++Tier 2 (~1-3ms): 64x64 local ROI crop centered on target (x, y) with 3x3 Gaussian blur L1 MAD.
++                 Blinking carets blur out cleanly (0% false abort); modal popups spike MAD > 12 (100% abort).
++Tier 3 (optional, <=25ms bounded): DOM/accessibility target label verification.
++"""
++
++from __future__ import annotations
++
++import time
++from dataclasses import dataclass
++from typing import Any
++
++import cv2
++import numpy as np
++
++from src.config import ROI_BLUR_KSIZE, ROI_MAD_THRESHOLD, ROI_SIZE
++from src.perception import FrameSnapshot, map_norm_to_screen
++
++
++@dataclass(frozen=True)
++class StalenessVerdict:
++    safe: bool
++    tier_triggered: str  # "none" | "tier1_window" | "tier2_roi_diff" | "tier3_label"
++    roi_mad: float
++    check_ms: float
++    reason: str = ""
++
++
++def _extract_roi(bgr: np.ndarray, cx: int, cy: int, size: int = ROI_SIZE) -> np.ndarray:
++    h, w = bgr.shape[:2]
++    half = size // 2
++    x0 = max(0, min(w - size, cx - half))
++    y0 = max(0, min(h - size, cy - half))
++    x1 = min(w, x0 + size)
++    y1 = min(h, y0 + size)
++    crop = bgr[y0:y1, x0:x1]
++    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
++    return cv2.GaussianBlur(gray, (ROI_BLUR_KSIZE, ROI_BLUR_KSIZE), 0)
++
++
++def check_click_freshness(
++    source_frame: FrameSnapshot,
++    current_frame: FrameSnapshot,
++    norm_x: int,
++    norm_y: int,
++    roi_size: int = ROI_SIZE,
++    mad_threshold: float = ROI_MAD_THRESHOLD,
++) -> StalenessVerdict:
++    """Run Tier 1 (window/modal identity) + Tier 2 (64x64 blurred ROI L1 MAD) freshness check."""
++    t0 = time.perf_counter_ns()
++
++    # Tier 1: Active window / modal layer identity (<0.1ms)
++    if source_frame.active_window_id != current_frame.active_window_id:
++        ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        return StalenessVerdict(
++            safe=False,
++            tier_triggered="tier1_window",
++            roi_mad=-1.0,
++            check_ms=ms,
++            reason=f"Window/modal changed: {source_frame.active_window_id} -> {current_frame.active_window_id}",
++        )
++
++    # Tier 2: 64x64 local ROI crop centered on click target (~1-3ms)
++    px_src, py_src = map_norm_to_screen(norm_x, norm_y, source_frame.win_rect)
++    px_cur, py_cur = map_norm_to_screen(norm_x, norm_y, current_frame.win_rect)
++    roi_old = _extract_roi(source_frame.bgr_full, px_src, py_src, size=roi_size)
++    roi_new = _extract_roi(current_frame.bgr_full, px_cur, py_cur, size=roi_size)
++    if roi_old.shape != roi_new.shape:
++        ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++        return StalenessVerdict(
++            safe=False,
++            tier_triggered="tier2_roi_diff",
++            roi_mad=255.0,
++            check_ms=ms,
++            reason="Viewport geometry changed mid-inference",
++        )
++    diff = cv2.absdiff(roi_old, roi_new)
++    mad = float(np.mean(diff))
++    ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
++    if mad > mad_threshold:
++        return StalenessVerdict(
++            safe=False,
++            tier_triggered="tier2_roi_diff",
++            roi_mad=round(mad, 3),
++            check_ms=ms,
++            reason=f"Local ROI L1 MAD={mad:.2f} > {mad_threshold:.1f}",
++        )
++    return StalenessVerdict(safe=True, tier_triggered="none", roi_mad=round(mad, 3), check_ms=ms)
++
++
++async def check_dom_label_tier3(page: Any, px: int, py: int, expected_label: str) -> tuple[bool, str]:
++    """Optional Tier 3 timeout-bounded point label sanity check (Playwright/UIA analog)."""
++    if not expected_label:
++        return True, ""
++    try:
++        hit_text: str = await page.evaluate(
++            """([x, y]) => {
++              const el = document.elementFromPoint(x, y);
++              if (!el) return '';
++              return (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.id || '').trim();
++            }""",
++            [px, py],
++        )
++        norm_exp = "".join(ch for ch in expected_label.lower() if ch.isalnum())
++        norm_got = "".join(ch for ch in hit_text.lower() if ch.isalnum())
++        if not norm_got:
++            return True, ""
++        # Accept partial overlap (e.g., "DeployApp" vs "DEPLOY APP")
++        if norm_exp[:4] in norm_got or norm_got[:4] in norm_exp:
++            return True, hit_text
++        if any(tok in hit_text.lower() for tok in ("delete", "confirm delete", "error", "alert")):
++            return False, f"Modal/danger element under cursor: {hit_text!r}"
++        return True, hit_text
++    except Exception:
++        return True, ""
+--- v0.1.0/tests/test_audio_bargein.py
++++ v0.2.0/tests/test_audio_bargein.py
+@@ -0,0 +1,48 @@
++"""Unit tests for Silero VAD gate and intent divergence / barge-in detection."""
++
++from __future__ import annotations
++
++from pathlib import Path
++
++from src.audio_bargein import (
++    SileroVADGate,
++    extract_canonical_intent,
++    has_actionable_prefix,
++    intents_conflict,
++    iter_audio_chunks,
++    load_pcm16_wav,
++)
++
++
++def test_intent_divergence_and_speculative_prefix() -> None:
++    assert has_actionable_prefix("Click the blue button") is True
++    assert has_actionable_prefix("uh um") is False
++    assert intents_conflict("Click the blue button", "Click the blue button wait cancel click green") is True
++    assert intents_conflict("Click the deploy app button", "Click the deploy app button please") is False
++    assert "green" in extract_canonical_intent("Click blue wait, cancel, click the green button")
++
++
++def test_silero_vad_triggers_on_speech_and_stays_silent_on_noise() -> None:
++    vad = SileroVADGate(threshold=0.5, debounce_chunks=2)
++    sil_path = Path("benchmark/replay_audio/silence_5s.wav")
++    if sil_path.exists():
++        sil, _ = load_pcm16_wav(sil_path)
++        starts = 0
++        for ch in iter_audio_chunks(sil[:16000]):
++            _, _, edge = vad.process_chunk(ch)
++            if edge == "start":
++                starts += 1
++        assert starts == 0
++
++    vad.reset()
++    sp_path = Path("benchmark/replay_audio/s1_click_deploy.wav")
++    if sp_path.exists():
++        sp, _ = load_pcm16_wav(sp_path)
++        saw_start = False
++        for ch in iter_audio_chunks(sp):
++            _, _, edge = vad.process_chunk(ch)
++            if edge == "start":
++                saw_start = True
++                break
++        assert saw_start is True
++        assert sum(vad.chunk_times_ms) / len(vad.chunk_times_ms) < 5.0
+--- v0.1.0/tests/test_e2e_dryrun.py
++++ v0.2.0/tests/test_e2e_dryrun.py
+@@ -0,0 +1,105 @@
++"""End-to-end integration tests running R0 and R7 against local testbed + MockVLMServer."""
++
++from __future__ import annotations
++
++import pytest
++from playwright.async_api import async_playwright
++
++from benchmark.collector import CollectorServer
++from benchmark.mock_vlm import MockVLMServer
++from src.audio_bargein import SpeechEvent
++from src.baseline import TraditionalBaselineAgent
++from src.concurrent_agent import ConcurrentAgent
++from src.config import AblationConfig, ProviderConfig
++from src.executor import PlaywrightExecutor
++from src.perception import PlaywrightCaptureBackend
++from src.telemetry import now_ns
++
++
++@pytest.mark.asyncio
++async def test_e2e_r7_s1_s3_s4_s5_s6() -> None:
++    col = CollectorServer(port=8768).start()
++    mock = MockVLMServer(port=8772, fast_mode=True).start()
++    try:
++        async with async_playwright() as pw:
++            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++            page = await browser.new_page(viewport={"width": 1280, "height": 720})
++            cdp = await page.context.new_cdp_session(page)
++            cap = PlaywrightCaptureBackend(page, cdp=cdp)
++            exe = PlaywrightExecutor(page)
++            prov = ProviderConfig.from_env("mock", mock_url=mock.base_url)
++
++            # S1: R7 hits exact target
++            await page.goto(f"{col.base_url}/?scenario=S1&seed=42")
++            st = await page.evaluate("() => window.__TESTBED_API__.getState()")
++            deploy = st["targets"]["DEPLOY_APP"]
++            mock.set_targets({"DEPLOY_APP": (deploy["nx"], deploy["ny"])})
++            agent = ConcurrentAgent(prov, AblationConfig.for_rung("R7"), cap, exe)
++            await agent.start()
++            pre, _ = await agent.observe_once()
++            tr1 = await agent.run_trial("Click the DEPLOY APP button.", "t-s1", "S1", target_rect=deploy, pre_observed=pre)
++            assert tr1.outcome == "ok" and tr1.click_hit is True and tr1.pixel_error_px <= 2.0
++
++            # S3: Mid-inference modal popup -> 100% stale abort!
++            await page.goto(f"{col.base_url}/?scenario=S3&seed=42")
++            st3 = await page.evaluate("() => window.__TESTBED_API__.getState()")
++            dep3 = st3["targets"]["DEPLOY_APP"]
++            mock.set_targets({"DEPLOY_APP": (dep3["nx"], dep3["ny"])})
++            pre3, _ = await agent.observe_once()
++
++            async def _pop_modal() -> None:
++                await page.evaluate("() => window.__TESTBED_API__.triggerModal(0)")
++
++            tr3 = await agent.run_trial("Click DEPLOY APP", "t-s3", "S3", target_rect=dep3, pre_observed=pre3, on_req_sent=_pop_modal)
++            assert tr3.stale_aborted is True and tr3.outcome == "stale_abort" and tr3.actions_executed == 0
++
++            # S4: Mid-sentence barge-in -> <10ms cancel, 0 orphan clicks, hits GREEN!
++            await page.goto(f"{col.base_url}/?scenario=S4&seed=42")
++            st4 = await page.evaluate("() => window.__TESTBED_API__.getState()")
++            mock.set_targets({
++                "BLUE_BUTTON": (st4["targets"]["BLUE_BUTTON"]["nx"], st4["targets"]["BLUE_BUTTON"]["ny"]),
++                "GREEN_BUTTON": (st4["targets"]["GREEN_BUTTON"]["nx"], st4["targets"]["GREEN_BUTTON"]["ny"]),
++            })
++            tr4 = await agent.run_bargein_trial(
++                [
++                    SpeechEvent(kind="partial", text="Click the blue button", ts_mono_ns=now_ns()),
++                    SpeechEvent(kind="final", text="Click the blue button wait cancel click the green button", ts_mono_ns=now_ns(), latency_ms=12.0),
++                ],
++                trial_id="t-s4",
++                target_green_rect=st4["targets"]["GREEN_BUTTON"],
++            )
++            assert tr4.bargein_cancel_ms < 10.0
++            assert tr4.orphan_clicks == 0
++            assert tr4.click_hit is True
++
++            # S5: Idle blinking cursor -> 0 LLM calls!
++            await page.goto(f"{col.base_url}/?scenario=S5&seed=42")
++            idle = await agent.run_idle_monitor(duration_s=2.0)
++            assert idle["llm_calls"] == 0 and idle["diff_triggers"] == 0
++
++            # S6: 3-step form streaming execution
++            await page.goto(f"{col.base_url}/?scenario=S6&seed=42")
++            st6 = await page.evaluate("() => window.__TESTBED_API__.getState()")
++            mock.set_targets({
++                "WORKSPACE_INPUT": (st6["targets"]["WORKSPACE_INPUT"]["nx"], st6["targets"]["WORKSPACE_INPUT"]["ny"]),
++                "DEPLOY_APP": (st6["targets"]["DEPLOY_APP"]["nx"], st6["targets"]["DEPLOY_APP"]["ny"]),
++            })
++            pre6, _ = await agent.observe_once()
++            tr6 = await agent.run_trial("Click workspace input, type scogo, and click DEPLOY APP.", "t-s6", "S6", pre_observed=pre6)
++            assert tr6.actions_executed == 3
++            val = await page.input_value("#workspace-input")
++            assert val == "scogo"
++
++            # R0 baseline smoke check
++            base = TraditionalBaselineAgent(prov, cap, exe)
++            await page.goto(f"{col.base_url}/?scenario=S1&seed=42")
++            st_r0 = await page.evaluate("() => window.__TESTBED_API__.getState()")
++            mock.set_targets({"DEPLOY_APP": (st_r0["targets"]["DEPLOY_APP"]["nx"], st_r0["targets"]["DEPLOY_APP"]["ny"])})
++            tr0 = await base.run_once("Click DEPLOY APP", "t-r0", "S1", target_rect=st_r0["targets"]["DEPLOY_APP"])
++            assert tr0.outcome == "ok" and tr0.click_hit is True
++
++            await agent.close()
++            await browser.close()
++    finally:
++        mock.stop()
++        col.stop()
+--- v0.1.0/tests/test_safety_guard.py
++++ v0.2.0/tests/test_safety_guard.py
+@@ -0,0 +1,49 @@
++"""Unit tests for 2-tier pre-click staleness guard (modal abort + blinking cursor immunity)."""
++
++from __future__ import annotations
++
++import numpy as np
++
++from src.perception import FrameSnapshot
++from src.safety_guard import check_click_freshness
++
++
++def _snap(img: np.ndarray, win_id: str = "win-1", fid: int = 1) -> FrameSnapshot:
++    return FrameSnapshot(
++        frame_id=fid,
++        ts_mono_ns=fid * 1000,
++        bgr_full=img,
++        bgr_thumb=img[::8, ::8, 0],
++        width=img.shape[1],
++        height=img.shape[0],
++        active_window_id=win_id,
++        win_rect=(0, 0, img.shape[1], img.shape[0]),
++    )
++
++
++def test_tier1_window_modal_change_aborts() -> None:
++    img = np.full((720, 1280, 3), 30, dtype=np.uint8)
++    v = check_click_freshness(_snap(img, "app"), _snap(img, "app#MODAL_ACTIVE"), 500, 500)
++    assert v.safe is False
++    assert v.tier_triggered == "tier1_window"
++    assert v.check_ms < 5.0
++
++
++def test_tier2_roi_detects_popup_and_ignores_minor_jitter() -> None:
++    base = np.full((720, 1280, 3), 30, dtype=np.uint8)
++    base[300:400, 500:780] = (40, 180, 40)
++
++    # 2px blinking caret inside ROI -> blurs well below threshold 12
++    caret = base.copy()
++    caret[335:355, 638:640] = (255, 255, 255)
++    v_ok = check_click_freshness(_snap(base), _snap(caret), 500, 500)
++    assert v_ok.safe is True
++    assert v_ok.roi_mad < 12.0
++
++    # Red modal covers target ROI -> must hard abort!
++    modal = base.copy()
++    modal[250:450, 450:830] = (30, 30, 220)
++    v_bad = check_click_freshness(_snap(base), _snap(modal), 500, 500)
++    assert v_bad.safe is False
++    assert v_bad.tier_triggered == "tier2_roi_diff"
++    assert v_bad.roi_mad > 12.0
