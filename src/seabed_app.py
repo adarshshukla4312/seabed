@@ -1,0 +1,1330 @@
+"""Seabed — Real-Time Voice & Visual HUD Desktop Agent for Windows.
+
+Unified dual-channel semantic OS architecture (zero regexes, zero hardcoded app/hotkey/site tables):
+  - Continuous background FrameSlot (512x512 JPEG) + OSStateSlot (Windows UIAutomation tree)
+  - VAD-onset speculative OSStateSlot refresh while the user is still speaking (0.0ms voice-clock obs)
+  - Warm keep-alive raw-PCM online STT (Groq Whisper if key set, else zero-key Google Web Speech en-IN)
+    with live Moonshine v2 partial preview captions on the floating HUD pill
+  - ONE unified model-driven streaming planner (`GeneralPlanner`): streams compact DSL over semantic
+    UI elements (`C #<id>`, `T`, `K`, `S`, `L`, `W`, `DONE`) with automatic `LOOK` vision escalation
+  - Optional native Gemini Live 1 / Duplex 1 streaming AV backend when GEMINI_API_KEY is configured
+
+Usage:
+  .venv\\Scripts\\python.exe -m src.seabed_app                   # live voice + HUD (zero-key online STT en-IN!)
+  .venv\\Scripts\\python.exe -m src.seabed_app --dry-run         # preview HUD graphics & plans without clicking
+  .venv\\Scripts\\python.exe -m src.seabed_app --gemini-live     # Gemini Live 1 streaming AV (when GEMINI_API_KEY set)
+  .venv\\Scripts\\python.exe -m src.seabed_app --stt groq        # Groq Whisper Turbo (~200ms, when GROQ_API_KEY set)
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import dataclasses
+import os
+import sys
+import threading
+import time
+from typing import Any
+
+import numpy as np
+
+from src.audio_bargein import (
+    AsyncMoonshinePreview,
+    AudioClipRecorder,
+    EnergyVADGate,
+    FasterWhisperSTT,
+    GeminiLiveSTT,
+    GeminiTranscribeSTT,
+    GoogleCloudWebSTT,
+    GroqWhisperSTT,
+    MoonshineStreamingSTT,
+    SAMPLE_RATE,
+    StreamingResampler,
+    select_input_device,
+    should_rescue_loud_bargein,
+)
+from src.concurrent_agent import ConcurrentAgent
+from src.config import AblationConfig, ProviderConfig
+from src.desktop_cli import (
+    BackgroundScreenObserver,
+    DryRunExecutor,
+    SYSTEM_PROMPT_DESKTOP,
+    build_phase_trace,
+)
+from src.executor import LinuxX11Executor, Win32Executor
+from src.gemini_live_backend import GeminiLiveRunner, get_gemini_api_key
+from src.general_planner import GeneralPlanner, SpeculativePlan, speculative_transcript_matches
+from src.os_state import OSStateSlot, WindowsAppIndex
+from src.os_tools import LocalSpeaker
+from src.perception import DesktopCaptureBackend
+from src.seabed_hud import SeabedHUD
+from src.session_logger import PhaseTrace, SessionPhaseLogger
+from src.turn_classifier import TurnClassifier
+
+
+def _compute_waveform_bars(chunk_16k: np.ndarray, n_bars: int = 18) -> list[float]:
+    """Compute 18 smooth visual amplitude bars from a 32ms 16kHz audio chunk."""
+    if chunk_16k.size < 32:
+        return [0.08] * n_bars
+    x = chunk_16k.astype(np.float32, copy=False)
+    win = np.hanning(x.size).astype(np.float32)
+    spec = np.abs(np.fft.rfft(x * win))
+    bins = spec[2 : min(spec.size, 130)]
+    if bins.size < n_bars:
+        rms = float(np.sqrt(np.mean(x ** 2)))
+        amp = min(1.0, rms * 18.0)
+        return [max(0.08, amp * (0.65 + 0.35 * np.sin(i * 0.6))) for i in range(n_bars)]
+    edges = np.linspace(0, bins.size, n_bars + 1, dtype=int)
+    bars: list[float] = []
+    for i in range(n_bars):
+        seg = bins[edges[i] : max(edges[i] + 1, edges[i + 1])]
+        val = float(np.mean(seg))
+        bars.append(max(0.08, min(1.0, (val / 3.8) ** 0.72)))
+    return bars
+
+
+class SeabedController:
+    """Runs mic capture, warm online STT, OSStateSlot, unified GeneralPlanner, and optional Gemini Live."""
+
+    def __init__(self, args: argparse.Namespace, hud: SeabedHUD) -> None:
+        self.args = args
+        self.hud = hud
+        self.lang = args.lang
+        self.stt_mode = args.stt
+        self._muted = False
+        self._stop_requested = False
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._active_task: asyncio.Task[Any] | None = None
+        self._live_runner: GeminiLiveRunner | None = None
+        self._cmd_idx = 1
+        self.logger = SessionPhaseLogger(log_dir=args.log_dir)
+
+        self.app_index = WindowsAppIndex(preload_async=True)
+        self.os_slot = OSStateSlot()
+        self.provider_cfg = ProviderConfig.from_env(provider_override=args.provider or None)
+        if args.model:
+            self.provider_cfg = dataclasses.replace(self.provider_cfg, model=args.model)
+
+        self.ablation = AblationConfig.for_rung("R7")
+        self.ablation = dataclasses.replace(
+            self.ablation,
+            image_width=args.size,
+            image_height=args.size,
+            max_tokens=512,
+            extra={
+                **self.ablation.extra,
+                "system_prompt": SYSTEM_PROMPT_DESKTOP,
+            },
+        )
+        self.capture = DesktopCaptureBackend(monitor_index=args.monitor)
+        if args.dry_run:
+            self.executor: Any = DryRunExecutor()
+        elif sys.platform == "win32":
+            self.executor = Win32Executor(app_index=self.app_index, on_action_visual=self._on_visual)
+        else:
+            self.executor = LinuxX11Executor()
+        self.agent = ConcurrentAgent(self.provider_cfg, self.ablation, self.capture, self.executor)
+        self.planner = GeneralPlanner(
+            agent=self.agent,
+            os_slot=self.os_slot,
+            app_index=self.app_index,
+            executor=self.executor,
+            skip_pids=self.hud.get_own_pids(),
+            hud=self.hud,
+            step_logger=self.logger,
+        )
+
+        self._google_stt = GoogleCloudWebSTT(language=self.lang)
+        self._live_stt: GeminiLiveSTT | None = None
+        self._live_stt_bargein = False
+        self._turn_clf = TurnClassifier(api_key=os.environ.get("GEMINI_API_KEY", "").strip())
+        self._gemini_stt: GeminiTranscribeSTT | None = None
+        self._groq_stt: GroqWhisperSTT | None = None
+        self._last_stt_conf: dict[str, float] = {}
+        self._moon_preview: MoonshineStreamingSTT | None = None
+        self._preview_worker: AsyncMoonshinePreview | None = None
+        self._whisper_fb: FasterWhisperSTT | None = None
+        self._vad: EnergyVADGate | None = None
+        self._tts_speaking = False
+        self.speaker = LocalSpeaker(
+            enabled=not bool(getattr(args, "no_tts", False)),
+            on_speaking_change=self._on_speaking_change,
+        )
+        if hasattr(self.planner, "set_step_callback"):
+            self.planner.set_step_callback(self._on_step_progress)
+        rec_enabled = not bool(getattr(args, "no_record_audio", False))
+        self.recorder = (
+            AudioClipRecorder(log_dir=args.log_dir, session_id=self.logger.session_id)
+            if rec_enabled
+            else None
+        )
+        if self.recorder is not None:
+            print(f"[SEABED] Recording ALWAYS ON -> {self.recorder.out_dir} | traces={self.logger.trace_path}")
+
+    def _on_speaking_change(self, speaking: bool) -> None:
+        self._tts_speaking = bool(speaking)
+
+    def _on_step_progress(self, cur: int, total: int, desc: str) -> None:
+        self.hud.set_badge(f"STEP {cur}/{total} • {desc}"[:44])
+
+    def _on_visual(
+        self,
+        kind: str,
+        pos: tuple[int, int],
+        rect: tuple[int, int, int, int] | None,
+        label: str,
+    ) -> None:
+        if kind in ("click", "double_click", "right_click"):
+            px, py = pos
+            box = rect if rect is not None else (px - 32, py - 24, px + 32, py + 24)
+            self.hud.show_target(box, label=label or kind.upper(), color="#22D3EE", duration_s=1.15)
+            self.hud.animate_cursor(px, py, label="Seabed", duration_s=0.18)
+            self.hud.show_click_ripple(px, py, color="#34D399")
+        elif kind == "scroll":
+            px, py = pos
+            self.hud.show_click_ripple(px, py, color="#38BDF8")
+
+    # ---------- Thread-safe callbacks from HUD ----------
+    def request_mute(self, muted: bool) -> None:
+        self._muted = muted
+        if muted:
+            self.hud.set_state("MUTED", "MIC MUTED • Click pill to type")
+        else:
+            self.hud.set_state("LISTENING", self._ready_badge())
+
+    def request_stop(self) -> None:
+        loop = self._loop
+        if loop is None:
+            return
+
+        def _cancel() -> None:
+            self.speaker.stop()
+            self.hud.clear_response()
+            if hasattr(self.planner, "clear_task_state"):
+                self.planner.clear_task_state()
+            if self._live_runner is not None:
+                self._live_runner.stop()
+            if self._active_task is not None and not self._active_task.done():
+                self.agent.trigger_bargein(reason="hud_stop")
+                self._active_task.cancel()
+
+        loop.call_soon_threadsafe(_cancel)
+
+    def request_text_command(self, text: str) -> None:
+        loop = self._loop
+        if loop is None or not text.strip():
+            return
+
+        def _submit() -> None:
+            self.speaker.stop()
+            if self._active_task is not None and not self._active_task.done():
+                if hasattr(self.planner, "save_interrupted_task"):
+                    self.planner.save_interrupted_task()
+                self.agent.trigger_bargein(reason="text_bargein")
+                self._active_task.cancel()
+            idx = self._cmd_idx
+            self._cmd_idx += 1
+            now_ns = time.perf_counter_ns()
+            self._active_task = asyncio.create_task(
+                self._dispatch_command(
+                    text.strip(),
+                    idx,
+                    source="text",
+                    stt_ms=0.0,
+                    stt_engine="text",
+                    t_last_speech_ns=now_ns,
+                    t_vad_end_ns=now_ns,
+                )
+            )
+
+        loop.call_soon_threadsafe(_submit)
+
+    def request_settings_reload(self, saved: dict[str, str]) -> None:
+        if saved.get("STT_LANG"):
+            self.lang = saved["STT_LANG"]
+            self._google_stt.language = self.lang
+            if self._gemini_stt is not None:
+                self._gemini_stt.language = self.lang
+        gemini_key = saved.get("GEMINI_API_KEY", "").strip()
+        if gemini_key:
+            self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
+            self._turn_clf.api_key = gemini_key
+            if self._live_stt is not None:
+                self._live_stt.api_key = gemini_key
+            else:
+                self._live_stt = GeminiLiveSTT(api_key=gemini_key, on_interim=self._on_live_interim)
+        groq_key = saved.get("GROQ_API_KEY", "").strip()
+        if groq_key:
+            self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
+        self.hud.set_state("LISTENING", self._ready_badge())
+
+    def _on_live_interim(self, text: str) -> None:
+        if not text:
+            return
+        busy = self._active_task is not None and not self._active_task.done()
+        if not busy or self._live_stt_bargein:
+            self.hud.set_transcript(text, "HEARING")
+
+    def _use_gemini_live_stt(self) -> bool:
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        return bool(gemini_key and self.stt_mode in ("auto", "gemini-live"))
+
+    def request_shutdown(self) -> None:
+        self._stop_requested = True
+        self.request_stop()
+
+    def _active_stt_label(self) -> str:
+        if self._use_gemini_live_stt():
+            return "Gemini Live STT"
+        if self.stt_mode == "gemini" or (self.stt_mode == "auto" and os.environ.get("GEMINI_API_KEY", "").strip()):
+            return "Gemini Transcribe"
+        if self.stt_mode == "groq" or (self.stt_mode == "auto" and os.environ.get("GROQ_API_KEY", "").strip()):
+            return "Groq Whisper"
+        if self.stt_mode == "whisper":
+            return "Whisper local"
+        if self.stt_mode == "moonshine":
+            return "Moonshine local"
+        return f"Online STT ({self.lang})"
+
+    def _ready_badge(self) -> str:
+        if self.args.gemini_live and get_gemini_api_key():
+            return f"READY • Gemini Live ({'duplex' if self.args.duplex else 'live-1'})"
+        return f"READY • {self._active_stt_label()} + {self.provider_cfg.provider}"
+
+    # ---------- Async Background Thread ----------
+    def start_thread(self) -> threading.Thread:
+        t = threading.Thread(target=self._thread_main, daemon=True)
+        t.start()
+        return t
+
+    def _thread_main(self) -> None:
+        asyncio.run(self._async_main())
+
+    async def _background_observer(self, stop_ev: asyncio.Event) -> None:
+        """Continuously refresh OSStateSlot (UIAutomation tree) off the event loop (screen capture runs in thread)."""
+        last_uia_refresh = 0.0
+        while not stop_ev.is_set():
+            t0 = time.monotonic()
+            if self.os_slot.foreground_hwnd_changed() or (t0 - last_uia_refresh) >= 1.5:
+                last_uia_refresh = t0
+                try:
+                    await self.os_slot.refresh(self.hud.get_own_pids())
+                except Exception:
+                    pass
+            await asyncio.sleep(0.15)
+
+    async def _init_optional_preview_stt(self) -> None:
+        """Warm streaming/online STT socket (and Moonshine preview captions only when not using Live STT)."""
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+        if self._turn_clf.api_key:
+            try:
+                await self._turn_clf.start()
+            except Exception:
+                pass
+        if self._use_gemini_live_stt():
+            try:
+                if self._live_stt is None or self._live_stt.api_key != gemini_key:
+                    self._live_stt = GeminiLiveSTT(api_key=gemini_key, on_interim=self._on_live_interim)
+                self._live_stt.set_context_prompt(self.app_index.installed_names(max_items=60))
+                await self._live_stt.connect()
+                print(f"[STT] GeminiLiveSTT ready in {self._live_stt.connect_ms:.0f}ms")
+            except Exception as exc:
+                print(f"[STT] GeminiLiveSTT warmup warning ({exc}); will retry on speech onset")
+            # Warm REST fallback too (lightweight keep-alive socket) in case Live WS drops mid-turn.
+            try:
+                if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
+                    self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
+                self._gemini_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                await asyncio.to_thread(self._gemini_stt.load)
+            except Exception:
+                pass
+            return
+        if self.stt_mode == "gemini" or (self.stt_mode == "auto" and gemini_key):
+            try:
+                if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
+                    self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
+                self._gemini_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                await asyncio.to_thread(self._gemini_stt.load)
+            except Exception:
+                pass
+        elif self.stt_mode == "groq" or (self.stt_mode == "auto" and groq_key):
+            try:
+                if self._groq_stt is None or self._groq_stt.api_key != groq_key:
+                    self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
+                self._groq_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                await asyncio.to_thread(self._groq_stt.load)
+            except Exception:
+                pass
+        elif self.stt_mode in ("auto", "google"):
+            try:
+                await asyncio.to_thread(self._google_stt.load)
+            except Exception:
+                pass
+        if self.stt_mode == "whisper":
+            return
+        try:
+            m = MoonshineStreamingSTT(arch="small")
+            await asyncio.to_thread(m.load)
+            self._moon_preview = m
+            self._preview_worker = AsyncMoonshinePreview(m)
+        except Exception:
+            self._moon_preview = None
+            self._preview_worker = None
+
+    async def _finalize_stt(self, audio_16k: np.ndarray) -> tuple[str, float, str]:
+        """Finalize speech utterance via warm keep-alive cloud STT with clean offline fallback."""
+        self._last_stt_conf = {}
+        mode = self.stt_mode
+        gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+        if self._turn_clf.api_key:
+            try:
+                await self._turn_clf.start()
+            except Exception:
+                pass
+        snap_ctx = self.os_slot.get()
+        ui_lbls = (
+            [e.name for e in snap_ctx.elements if not e.is_chrome and e.name][:16]
+            if snap_ctx is not None
+            else []
+        )
+        app_names = self.app_index.installed_names(max_items=36)
+        win_title_ctx = snap_ctx.win_title if snap_ctx is not None else ""
+        if mode in ("gemini", "gemini-live") or (mode == "auto" and gemini_key):
+            try:
+                if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
+                    self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
+                self._gemini_stt.set_context_prompt(
+                    app_names,
+                    active_window_title=win_title_ctx,
+                    ui_labels=ui_lbls,
+                )
+                tx, ms = await asyncio.to_thread(self._gemini_stt.transcribe, audio_16k)
+                self._last_stt_conf = dict(self._gemini_stt.last_confidence or {})
+                return tx, ms, f"gemini:{self._gemini_stt.last_model_used}"
+            except Exception as exc:
+                print(f"[STT] Gemini Transcribe failed ({exc}), falling back...")
+
+        if mode == "groq" or (mode == "auto" and groq_key):
+            try:
+                if self._groq_stt is None or self._groq_stt.api_key != groq_key:
+                    self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
+                self._groq_stt.set_context_prompt(
+                    app_names,
+                    active_window_title=win_title_ctx,
+                    ui_labels=ui_lbls,
+                )
+                tx, ms = await asyncio.to_thread(self._groq_stt.transcribe, audio_16k)
+                self._last_stt_conf = dict(self._groq_stt.last_confidence or {})
+                return tx, ms, f"groq:{self._groq_stt.last_model_used}"
+            except Exception as exc:
+                print(f"[STT] Groq failed ({exc}), falling back to local Whisper...")
+
+        # Prefer local English-only faster-whisper (0 quota, ~450ms) over Google Web Speech.
+        if mode in ("auto", "whisper", "groq", "gemini", "gemini-live"):
+            try:
+                if self._whisper_fb is None:
+                    self._whisper_fb = FasterWhisperSTT(model_size="base.en")
+                self._whisper_fb.set_context_prompt(
+                    app_names,
+                    active_window_title=win_title_ctx,
+                    ui_labels=ui_lbls,
+                )
+                tx, ms = await asyncio.to_thread(self._whisper_fb.transcribe, audio_16k)
+                self._last_stt_conf = dict(self._whisper_fb.last_confidence or {})
+                return tx, ms, "whisper"
+            except Exception as exc:
+                print(f"[STT] Local Whisper failed ({exc}), trying fallback...")
+
+        if mode in ("auto", "google"):
+            try:
+                tx, ms = await asyncio.wait_for(asyncio.to_thread(self._google_stt.transcribe, audio_16k), timeout=4.0)
+                return tx, ms, "google"
+            except Exception as exc:
+                print(f"[STT] Google Web Speech failed ({exc}), falling back to local...")
+
+        if mode == "moonshine" or self._moon_preview is not None:
+            try:
+                if self._preview_worker is not None:
+                    tx, ms = await self._preview_worker.transcribe_offline(audio_16k)
+                    return tx, ms, "moonshine"
+                m = self._moon_preview or MoonshineStreamingSTT(arch="small")
+                if self._moon_preview is None:
+                    await asyncio.to_thread(m.load)
+                    self._moon_preview = m
+                    self._preview_worker = AsyncMoonshinePreview(m)
+                tx, ms = await self._preview_worker.transcribe_offline(audio_16k)
+                return tx, ms, "moonshine"
+            except Exception:
+                pass
+
+        if self._whisper_fb is None:
+            self._whisper_fb = FasterWhisperSTT(model_size="base.en")
+        tx, ms = await asyncio.to_thread(self._whisper_fb.transcribe, audio_16k)
+        return tx, ms, "whisper"
+
+    async def _dispatch_command(
+        self,
+        cmd: str,
+        idx: int,
+        source: str = "voice",
+        stt_ms: float = 0.0,
+        stt_engine: str = "",
+        t_last_speech_ns: int | None = None,
+        t_vad_end_ns: int | None = None,
+        speech_dur_ms: float = 0.0,
+        vad_endpoint_ms: float = 0.0,
+        spec_plan: SpeculativePlan | None = None,
+        utt_mean_sb_rms: float = 0.0,
+        stt_confidence: dict[str, float] | None = None,
+    ) -> None:
+        self.hud.set_transcript(cmd, "THINKING")
+        self.hud.set_badge(f"Planning #{idx}...")
+        snap_now = self.os_slot.get()
+        win_fallback = snap_now.win_title if snap_now is not None else ""
+        sc = stt_confidence or {}
+        stt_nsp = float(sc.get("no_speech_prob", 0.0) or 0.0)
+        stt_alp = float(sc.get("avg_logprob", 0.0) or 0.0)
+        try:
+            res = await self.planner.commit_or_replan(
+                spec_plan,
+                cmd,
+                idx,
+                stt_ms=stt_ms,
+                t_speech_end_ns=t_last_speech_ns,
+                t_vad_end_ns=t_vad_end_ns,
+            )
+        except asyncio.CancelledError:
+            c_prov = getattr(self.planner, "last_attempt_provider", "") or self.provider_cfg.provider
+            c_mod = getattr(self.planner, "last_attempt_model", "") or self.provider_cfg.resolved_model()
+            trace = self.logger.record(
+                build_phase_trace(
+                    None,
+                    cmd_id=idx,
+                    source=source,
+                    transcript=cmd,
+                    stt_engine=stt_engine,
+                    planner_mode="cancelled",
+                    provider=c_prov,
+                    model=c_mod,
+                    speech_dur_ms=speech_dur_ms,
+                    vad_endpoint_ms=vad_endpoint_ms,
+                    stt_ms=stt_ms,
+                    win_title=win_fallback,
+                    summary="Cancelled by barge-in",
+                    outcome="cancelled",
+                )
+            )
+            print(self.logger.format_terminal(trace), flush=True)
+            return
+        if res.mode == "cancelled":
+            trace = self.logger.record(
+                build_phase_trace(
+                    res,
+                    cmd_id=idx,
+                    source=source,
+                    transcript=cmd,
+                    speculative_transcript=res.speculative_transcript,
+                    stt_engine=stt_engine,
+                    planner_mode="cancelled",
+                    provider=res.provider or self.provider_cfg.provider,
+                    model=res.model or self.provider_cfg.resolved_model(),
+                    speech_dur_ms=speech_dur_ms,
+                    vad_endpoint_ms=vad_endpoint_ms,
+                    stt_ms=stt_ms,
+                    win_title=win_fallback,
+                    summary=res.summary or "Cancelled by barge-in",
+                    outcome="cancelled",
+                )
+            )
+            print(self.logger.format_terminal(trace), flush=True)
+            return
+        if self._vad is not None and (res.actions_executed > 0 or res.mode in ("stop", "quit", "ask")):
+            self._vad.mark_action_done()
+            # Only calibrate speaker EMA from executed ok/stopped commands with confident STT
+            # (prevents quiet mishears like "Note bag." -> ASK from pulling thresholds down in noisy rooms).
+            if (
+                res.outcome in ("ok", "stopped")
+                and res.mode != "ignored"
+                and utt_mean_sb_rms > 0.0
+                and (stt_alp == 0.0 or stt_alp >= -0.75)
+            ):
+                self._vad.record_accepted_utterance(utt_mean_sb_rms)
+
+        done_ns = res.first_action_done_ns or time.perf_counter_ns()
+        e2e_post_vad = max(0.0, (done_ns - t_vad_end_ns) / 1_000_000.0) if t_vad_end_ns else res.total_ms
+        e2e_speech = max(0.0, (done_ns - t_last_speech_ns) / 1_000_000.0) if t_last_speech_ns else e2e_post_vad
+        trace = self.logger.record(
+            build_phase_trace(
+                res,
+                cmd_id=idx,
+                source=source,
+                transcript=cmd,
+                speculative_transcript=res.speculative_transcript,
+                stt_engine=stt_engine,
+                planner_mode=res.mode,
+                provider=res.provider or self.provider_cfg.provider,
+                model=res.model or self.provider_cfg.resolved_model(),
+                speech_dur_ms=speech_dur_ms,
+                vad_endpoint_ms=vad_endpoint_ms,
+                stt_ms=stt_ms,
+                obs_wait_ms=res.obs_wait_ms,
+                prompt_build_ms=res.prompt_build_ms,
+                llm_ttft_ms=res.ttft_ms,
+                llm_first_cmd_ms=res.first_cmd_ms,
+                llm_total_ms=res.llm_total_ms,
+                llm_after_stt_ms=res.llm_after_stt_ms,
+                speculative_saved_ms=res.speculative_saved_ms,
+                exec_ms=res.exec_ms,
+                vision_fallback_ms=res.vision_fallback_ms,
+                e2e_post_vad_ms=e2e_post_vad,
+                e2e_from_speech_end_ms=e2e_speech,
+                provider_queue_ms=res.provider_queue_ms,
+                provider_prompt_ms=res.provider_prompt_ms,
+                provider_completion_ms=res.provider_completion_ms,
+                prompt_tokens=res.prompt_tokens,
+                completion_tokens=res.completion_tokens,
+                cached_tokens=res.cached_tokens,
+                cost_usd=res.cost_usd,
+                win_title=win_fallback,
+                settle_total_ms=float(getattr(res, "settle_total_ms", 0.0) or 0.0),
+                stt_no_speech_prob=stt_nsp,
+                stt_avg_logprob=stt_alp,
+                actions_executed=res.actions_executed,
+                summary=res.summary,
+                outcome=res.outcome,
+                error=res.error,
+                raw_output=res.raw_output,
+            )
+        )
+        print(self.logger.format_terminal(trace), flush=True)
+        ask_q = str(getattr(res, "ask_question", "") or "")
+        spoken = str(getattr(res, "spoken_text", "") or "")
+        if res.mode == "stop":
+            if hasattr(self.planner, "clear_task_state"):
+                self.planner.clear_task_state()
+            self.speaker.stop()
+            self.hud.show_response(res.summary or "Stopped", kind="STOP", duration_s=4.0)
+            self.hud.set_state("LISTENING", self._ready_badge())
+            self.hud.set_transcript("Listening — say a command...", "LISTENING")
+        elif res.mode == "quit":
+            if hasattr(self.planner, "clear_task_state"):
+                self.planner.clear_task_state()
+            self.hud.show_response("Goodbye", kind="STOP", duration_s=2.5)
+            self.speaker.speak("Goodbye")
+            self.request_shutdown()
+            self.hud.close()
+        elif res.mode == "ask":
+            q_txt = ask_q or res.summary or "Need your input."
+            self.hud.show_response(q_txt, kind="ASK", duration_s=12.0)
+            self.hud.set_state("LISTENING", "ASK • Awaiting reply")
+            self.hud.set_transcript(q_txt[:34], "LISTENING")
+            self.speaker.speak(q_txt)
+        elif res.mode == "ignored" or trace.outcome == "ignored":
+            self.hud.set_state("LISTENING", self._ready_badge())
+            self.hud.set_transcript("Listening — say a command...", "LISTENING")
+        elif trace.outcome == "ok":
+            badge, color = self.logger.format_hud_badge(trace)
+            self.hud.set_state("LISTENING", badge)
+            self.hud.show_toast(trace.summary, latency_ms=trace.e2e_from_speech_end_ms, tier=res.mode.upper(), color=color)
+            if spoken:
+                self.hud.show_response(spoken, kind="SAY", duration_s=9.0)
+                self.speaker.speak(spoken)
+        else:
+            err_txt = trace.error or trace.outcome
+            self.hud.set_state("ERROR", err_txt[:55])
+            self.hud.show_toast(err_txt[:40], tier="ERR", color="#F97316")
+
+    async def _async_main(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        stop_ev = asyncio.Event()
+        spec_plan: SpeculativePlan | None = None
+        spec_draft = ""
+        self.hud.set_state("THINKING", "Warming connection, UIA tree & apps...")
+        try:
+            wu = await self.agent.start()
+            print(
+                f"[SEABED] Connection pool warm in {wu:.0f}ms | provider={self.provider_cfg.provider} "
+                f"({self.provider_cfg.resolved_model()}) | log={self.logger.log_path}"
+            )
+        except Exception as exc:
+            print(f"[SEABED] Warmup warning: {exc}")
+
+        bg_obs = BackgroundScreenObserver(self.agent, monitor_index=self.args.monitor, fps=self.args.fps)
+        bg_obs.start()
+        obs_task = asyncio.create_task(self._background_observer(stop_ev))
+        prev_task = asyncio.create_task(self._init_optional_preview_stt())
+
+        import sounddevice as sd
+
+        audio_q: asyncio.Queue[np.ndarray] = asyncio.Queue(maxsize=128)
+        dev, dev_info, cap_sr, cap_ch, cap_block = select_input_device(self.args.mic_device)
+        resampler = StreamingResampler(cap_sr, SAMPLE_RATE)
+        loop = self._loop
+
+        def _mic_cb(indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+            if self._muted:
+                return
+            mono = indata[:, 0] if indata.ndim == 2 and indata.shape[1] == 1 else indata.mean(axis=1)
+            for frame_16k in resampler.push(mono):
+                try:
+                    loop.call_soon_threadsafe(audio_q.put_nowait, frame_16k)
+                except asyncio.QueueFull:
+                    pass
+
+        apis = sd.query_hostapis()
+        api_name = apis[int(dev_info.get("hostapi", 0))]["name"]
+        matched_out = dev_info.get("_matched_output")
+        pair_note = f" [paired w/ {matched_out}]" if matched_out else ""
+        print(f"[SEABED] Mic: {dev_info['name']} [{api_name}]{pair_note} ({cap_sr}Hz -> 16kHz FIR) | STT={self._active_stt_label()}")
+        if "headset" in str(dev_info.get("name") or "").lower() and cap_sr <= 16000:
+            print("[SEABED] Note: Bluetooth HFP headset mic is narrowband (~3.4kHz cutoff). Pass --mic-device <idx> to use your wideband laptop mic array for crisper consonants.")
+        try:
+            with sd.InputStream(device=dev, samplerate=cap_sr, channels=cap_ch, dtype="float32", blocksize=cap_block, callback=_mic_cb):
+                if self.args.gemini_live and get_gemini_api_key():
+                    runner = GeminiLiveRunner(
+                        hud=self.hud,
+                        executor=self.executor,
+                        capture=self.capture,
+                        app_index=self.app_index,
+                        duplex=self.args.duplex,
+                        speak=self.args.speak,
+                        dry_run=self.args.dry_run,
+                        logger=self.logger,
+                    )
+                    self._live_runner = runner
+                    await runner.run(audio_q)
+                    return
+
+                silence_chunks = max(6, int(round(self.args.silence_ms / 32.0)))
+                bargein_chunks = max(6, int(round(self.args.bargein_ms / 32.0)))
+                vad = EnergyVADGate(
+                    threshold=self.args.vad_threshold,
+                    silence_chunks=silence_chunks,
+                    bargein_chunks=bargein_chunks,
+                    echo_guard_ms=self.args.echo_guard_ms,
+                )
+                self._vad = vad
+
+                cal_chunks: list[np.ndarray] = []
+                for ci in range(16):
+                    if self._stop_requested:
+                        return
+                    try:
+                        # Allow up to 2.5s for Bluetooth HFP SCO wake-up on the first chunk.
+                        cal_chunks.append(await asyncio.wait_for(audio_q.get(), timeout=2.5 if ci == 0 else 0.5))
+                    except asyncio.TimeoutError:
+                        break
+                eff_th = vad.calibrate(cal_chunks)
+                self.hud.set_state("LISTENING", self._ready_badge())
+                self.hud.set_transcript("Listening — say a command...", "LISTENING")
+                print(
+                    f"[SEABED] Ready! threshold={eff_th:.4f} silence={self.args.silence_ms}ms "
+                    f"bargein={self.args.bargein_ms}ms echo_guard={self.args.echo_guard_ms}ms "
+                    f"speculative={bool(self.args.speculate)}"
+                )
+
+                in_utt = False
+                utt_seq = 0
+                utt_bargein = False
+                self._live_stt_bargein = False
+                live_started = False
+                live_turn_id = 0
+                live_begin_task: asyncio.Task[int] | None = None
+                live_pending_chunks: list[np.ndarray] = []
+                last_partial = ""
+                hold_buf = ""
+                hold_deadline = 0.0
+                hold_meta: dict[str, Any] = {}
+                pre_roll: list[np.ndarray] = list(cal_chunks[-16:])
+                utt_chunks: list[np.ndarray] = []
+
+                def _launch_command(
+                    tx_cmd: str,
+                    *,
+                    stt_ms_v: float,
+                    engine_v: str,
+                    t_last_ns: int,
+                    t_end_ns: int,
+                    s_dur_ms: float,
+                    v_end_ms: float,
+                    spec_v: SpeculativePlan | None,
+                    sb_rms: float,
+                    s_conf: dict[str, float],
+                ) -> None:
+                    idx = self._cmd_idx
+                    self._cmd_idx += 1
+                    self._active_task = asyncio.create_task(
+                        self._dispatch_command(
+                            tx_cmd,
+                            idx,
+                            source="voice",
+                            stt_ms=stt_ms_v,
+                            stt_engine=engine_v,
+                            t_last_speech_ns=t_last_ns,
+                            t_vad_end_ns=t_end_ns,
+                            speech_dur_ms=s_dur_ms,
+                            vad_endpoint_ms=v_end_ms,
+                            spec_plan=spec_v,
+                            utt_mean_sb_rms=sb_rms,
+                            stt_confidence=s_conf,
+                        )
+                    )
+
+                async def _maybe_start_live_turn() -> None:
+                    nonlocal live_started, live_turn_id, live_begin_task
+                    if live_started or not self._use_gemini_live_stt():
+                        return
+                    # Defer activity_start until speech is sustained (>=5 voiced frames ~= 160ms),
+                    # keeping brief pops/clicks off the WebSocket so they can never wedge turn state.
+                    if vad.current_voiced_chunks < 5:
+                        return
+                    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+                    if self._live_stt is None or self._live_stt.api_key != gemini_key:
+                        self._live_stt = GeminiLiveSTT(api_key=gemini_key, on_interim=self._on_live_interim)
+                    snap_ctx = self.os_slot.get()
+                    ui_lbls = (
+                        [e.name for e in snap_ctx.elements if not e.is_chrome and e.name][:20]
+                        if snap_ctx is not None
+                        else []
+                    )
+                    self._live_stt.set_context_prompt(
+                        self.app_index.installed_names(max_items=60),
+                        active_window_title=snap_ctx.win_title if snap_ctx is not None else "",
+                        ui_labels=ui_lbls,
+                    )
+                    live_started = True
+                    live_turn_id = 0
+                    live_pending_chunks.clear()
+                    live_begin_task = asyncio.create_task(
+                        self._live_stt.begin_utterance(list(utt_chunks))
+                    )
+
+                async def _flush_live_pending() -> None:
+                    nonlocal live_turn_id, live_begin_task
+                    if live_begin_task is not None and live_begin_task.done():
+                        try:
+                            live_turn_id = live_begin_task.result()
+                        except Exception as exc:
+                            print(f"[STT] GeminiLiveSTT start failed ({exc}), will use REST fallback")
+                            live_turn_id = 0
+                        live_begin_task = None
+                    if live_turn_id and self._live_stt is not None and live_pending_chunks:
+                        batch = list(live_pending_chunks)
+                        live_pending_chunks.clear()
+                        try:
+                            await self._live_stt.push_chunk(np.concatenate(batch), live_turn_id)
+                        except Exception:
+                            live_turn_id = 0
+
+                async def _abort_live_turn() -> None:
+                    nonlocal live_started, live_turn_id, live_begin_task
+                    tid = live_turn_id
+                    if live_begin_task is not None:
+                        try:
+                            tid = await live_begin_task
+                        except Exception:
+                            tid = 0
+                        live_begin_task = None
+                    live_started = False
+                    live_turn_id = 0
+                    live_pending_chunks.clear()
+                    if tid and self._live_stt is not None:
+                        try:
+                            await self._live_stt.cancel_utterance(tid)
+                        except Exception:
+                            pass
+
+                while not self._stop_requested:
+                    try:
+                        chunk = await asyncio.wait_for(audio_q.get(), timeout=0.2)
+                    except asyncio.TimeoutError:
+                        if hold_buf and not in_utt and hold_deadline > 0.0 and time.monotonic() >= hold_deadline:
+                            cmd_tx = hold_buf
+                            hm = dict(hold_meta)
+                            hold_buf = ""
+                            hold_deadline = 0.0
+                            hold_meta.clear()
+                            print(f"[TURN/FLUSH] grace expired -> {cmd_tx!r}")
+                            _launch_command(
+                                cmd_tx,
+                                stt_ms_v=float(hm.get("stt_ms", 0.0)),
+                                engine_v=str(hm.get("engine", "")),
+                                t_last_ns=int(hm.get("t_last_speech_ns", time.perf_counter_ns())),
+                                t_end_ns=int(hm.get("t_vad_end_ns", time.perf_counter_ns())),
+                                s_dur_ms=float(hm.get("speech_dur_ms", 0.0)),
+                                v_end_ms=float(hm.get("vad_endpoint_ms", 0.0)),
+                                spec_v=None,
+                                sb_rms=float(hm.get("mean_sb_rms", 0.0)),
+                                s_conf=dict(hm.get("stt_conf") or {}),
+                            )
+                        continue
+                    if self._muted:
+                        continue
+
+                    self.hud.set_waveform(_compute_waveform_bars(chunk))
+                    busy = self._active_task is not None and not self._active_task.done()
+                    _, _rms, edge = vad.process_chunk(
+                        chunk,
+                        busy=busy,
+                        self_speaking=self._tts_speaking,
+                    )
+
+                    if not in_utt:
+                        pre_roll.append(chunk)
+                        if len(pre_roll) > 16:  # 512ms pre-roll protects opening syllable
+                            pre_roll.pop(0)
+
+                    if edge == "start":
+                        if spec_plan is not None:
+                            self.planner.cancel_speculative(spec_plan)
+                            spec_plan = None
+                            spec_draft = ""
+                        # Do NOT cancel _active_task on transient onset; wait for sustained edge == "bargein"!
+                        # Speculatively refresh OSStateSlot WHILE the user is still speaking (0.0ms on voice clock!)
+                        asyncio.create_task(self.os_slot.refresh(self.hud.get_own_pids()))
+                        in_utt = True
+                        utt_bargein = False
+                        self._live_stt_bargein = False
+                        if hold_buf:
+                            hold_deadline = 0.0  # pause grace timer while user continues speaking
+                        live_started = False
+                        live_turn_id = 0
+                        live_pending_chunks.clear()
+                        last_partial = ""
+                        utt_chunks = list(pre_roll)
+                        if self._use_gemini_live_stt():
+                            await _maybe_start_live_turn()
+                        elif self._preview_worker is not None:
+                            utt_seq = self._preview_worker.start(pre_roll)
+                        pre_roll.clear()
+                        if not busy:
+                            self.hud.set_transcript("Hearing you...", "HEARING")
+
+                    if edge == "bargein" and (busy or self._tts_speaking):
+                        utt_bargein = True
+                        self._live_stt_bargein = True
+                        self.speaker.stop()
+                        if busy and self._active_task is not None and not self._turn_clf.api_key:
+                            # Fallback only when TurnClassifier has no API key: immediate hard cancel.
+                            if hasattr(self.planner, "save_interrupted_task"):
+                                self.planner.save_interrupted_task()
+                            c_ms = self.agent.trigger_bargein(reason="voice_barge_in")
+                            self._active_task.cancel()
+                            self.hud.set_state("ABORTED", f"BARGE-IN • {c_ms:.2f}ms")
+                            print(f"[BARGE-IN] Cancelled previous command in {c_ms:.3f}ms")
+                        self.hud.set_transcript("Hearing you...", "HEARING")
+
+                    if in_utt:
+                        utt_chunks.append(chunk)
+                        if self._use_gemini_live_stt():
+                            if not live_started:
+                                await _maybe_start_live_turn()
+                            else:
+                                live_pending_chunks.append(chunk)
+                                await _flush_live_pending()
+                        elif self._preview_worker is not None:
+                            self._preview_worker.push(chunk, utt_seq)
+                            tx = self._preview_worker.latest_text(utt_seq)
+                            if tx and tx != last_partial:
+                                last_partial = tx
+                                if not busy or utt_bargein:
+                                    self.hud.set_transcript(tx, "HEARING")
+                                # Cancel outdated mid-speech speculation if user resumed speaking
+                                if spec_plan is not None and vad.trailing_silence_ms() == 0.0 and tx != spec_draft:
+                                    self.planner.cancel_speculative(spec_plan)
+                                    spec_plan = None
+                                    spec_draft = ""
+
+                        # Opt-in mid-speech speculation (only when --speculate is explicitly passed)
+                        if (
+                            self.args.speculate
+                            and self.stt_mode == "moonshine"
+                            and spec_plan is None
+                            and vad.trailing_silence_ms() >= 160.0
+                            and len(last_partial.split()) >= 2
+                        ):
+                            spec_draft = last_partial
+                            spec_plan = self.planner.start_speculative(spec_draft)
+
+                    if edge == "end" and in_utt:
+                        in_utt = False
+                        t_vad_end_ns = time.perf_counter_ns()
+                        t_last_speech_ns = vad.last_speech_ns or t_vad_end_ns
+                        speech_dur_ms = vad.last_utterance_dur_ms
+                        vad_endpoint_ms = vad.last_utterance_endpoint_ms
+                        vad_metrics = dict(vad.last_utterance_metrics)
+                        full_audio = np.concatenate(utt_chunks) if utt_chunks else np.zeros(1, dtype=np.float32)
+                        utt_chunks.clear()
+                        was_bargein = utt_bargein
+                        utt_bargein = False
+                        self._live_stt_bargein = False
+
+                        # Gate 1: reject ultra-short non-speech bursts before STT/LLM
+                        if not vad.is_last_utterance_valid():
+                            if self._use_gemini_live_stt():
+                                await _abort_live_turn()
+                            if self._preview_worker is not None:
+                                self._preview_worker.stop_async(utt_seq)
+                            if spec_plan is not None:
+                                self.planner.cancel_speculative(spec_plan)
+                                spec_plan = None
+                                spec_draft = ""
+                            if self.recorder is not None:
+                                asyncio.create_task(
+                                    asyncio.to_thread(
+                                        self.recorder.save_clip,
+                                        full_audio,
+                                        "rejected_noise",
+                                        speech_dur_ms,
+                                        vad_endpoint_ms,
+                                        vad_metrics,
+                                    )
+                                )
+                            if not (self._active_task is not None and not self._active_task.done()):
+                                self.hud.set_state("LISTENING", self._ready_badge())
+                                self.hud.set_transcript("Listening — say a command...", "LISTENING")
+                            continue
+
+                        # Gate 2: never let unconfirmed quiet chatter interrupt an actively executing command,
+                        # EXCEPT rescue crisp loud commands (e.g. "Stop it!") whose plosive gaps missed sliding bargein_chunks.
+                        still_busy = self._active_task is not None and not self._active_task.done()
+                        if still_busy and not was_bargein:
+                            if should_rescue_loud_bargein(vad_metrics):
+                                was_bargein = True
+                                self.speaker.stop()
+                                if not self._turn_clf.api_key:
+                                    if hasattr(self.planner, "save_interrupted_task"):
+                                        self.planner.save_interrupted_task()
+                                    c_ms = self.agent.trigger_bargein(reason="voice_loud_barge_in")
+                                    self._active_task.cancel()
+                                    self.hud.set_state("ABORTED", f"BARGE-IN • {c_ms:.2f}ms")
+                                    print(f"[BARGE-IN/RESCUE] Interrupted active task in {c_ms:.3f}ms")
+                            else:
+                                if self._use_gemini_live_stt():
+                                    await _abort_live_turn()
+                                if self._preview_worker is not None:
+                                    self._preview_worker.stop_async(utt_seq)
+                                if spec_plan is not None:
+                                    self.planner.cancel_speculative(spec_plan)
+                                    spec_plan = None
+                                    spec_draft = ""
+                                if self.recorder is not None:
+                                    asyncio.create_task(
+                                        asyncio.to_thread(
+                                            self.recorder.save_clip,
+                                            full_audio,
+                                            "ignored_busy_noise",
+                                            speech_dur_ms,
+                                            vad_endpoint_ms,
+                                            vad_metrics,
+                                        )
+                                    )
+                                continue
+
+                        moon_draft = ""
+                        moon_ms = 0.0
+                        if self._preview_worker is not None:
+                            if self.stt_mode == "moonshine" or self.args.speculate:
+                                moon_draft, moon_ms = await self._preview_worker.stop_and_finalize(utt_seq)
+                            else:
+                                self._preview_worker.stop_async(utt_seq)
+
+                        # Speculative parallel LLM planning is opt-in (--speculate) to avoid wasting
+                        # Groq RPM/TPM on local Moonshine small mishears during live mic capture.
+                        if self.args.speculate and moon_draft:
+                            if spec_plan is None:
+                                spec_draft = moon_draft
+                                spec_plan = self.planner.start_speculative(spec_draft)
+                            elif not speculative_transcript_matches(spec_draft, moon_draft):
+                                self.planner.cancel_speculative(spec_plan)
+                                spec_draft = moon_draft
+                                spec_plan = self.planner.start_speculative(spec_draft)
+
+                        cur_spec = spec_plan
+                        spec_plan = None
+                        spec_draft = ""
+
+                        if self.stt_mode == "moonshine" and moon_draft:
+                            final_tx, stt_ms, engine = moon_draft, moon_ms, "moonshine"
+                        elif self._use_gemini_live_stt() and self._live_stt is not None:
+                            self.hud.set_state("THINKING", "Finalizing transcript...")
+                            live_ok = False
+                            tid = live_turn_id
+                            if live_begin_task is not None:
+                                try:
+                                    tid = await live_begin_task
+                                except Exception as exc:
+                                    print(f"[STT] GeminiLiveSTT connect failed ({exc}), falling back...")
+                                    tid = 0
+                                live_begin_task = None
+                            live_started = False
+                            live_turn_id = 0
+                            if tid:
+                                try:
+                                    if live_pending_chunks:
+                                        batch = list(live_pending_chunks)
+                                        live_pending_chunks.clear()
+                                        await self._live_stt.push_chunk(np.concatenate(batch), tid)
+                                    final_tx, stt_ms = await self._live_stt.finish_utterance(tid, timeout_s=2.5)
+                                    engine = f"gemini-live:{self._live_stt.last_model_used}"
+                                    self._last_stt_conf = {}
+                                    live_ok = True
+                                except Exception as exc:
+                                    print(f"[STT] GeminiLiveSTT failed ({exc}), falling back to REST...")
+                            live_pending_chunks.clear()
+                            if not live_ok:
+                                final_tx, stt_ms, engine = await self._finalize_stt(full_audio)
+                        else:
+                            self.hud.set_state("THINKING", f"Transcribing ({self._active_stt_label()})...")
+                            final_tx, stt_ms, engine = await self._finalize_stt(full_audio)
+                        final_tx = final_tx.strip()
+                        if not final_tx:
+                            self.planner.cancel_speculative(cur_spec)
+                            if self.recorder is not None:
+                                asyncio.create_task(
+                                    asyncio.to_thread(
+                                        self.recorder.save_clip,
+                                        full_audio,
+                                        "stt_empty",
+                                        speech_dur_ms,
+                                        vad_endpoint_ms,
+                                        vad_metrics,
+                                        "",
+                                        0,
+                                        engine,
+                                        stt_ms,
+                                        dict(self._last_stt_conf),
+                                    )
+                                )
+                            self.hud.set_state("LISTENING", self._ready_badge())
+                            self.hud.set_transcript("Listening — say a command...", "LISTENING")
+                            continue
+
+                        stt_conf = dict(self._last_stt_conf)
+                        print(f"[YOU/{engine}] {final_tx!r} (dur={speech_dur_ms:.0f}ms, stt={stt_ms:.0f}ms, vad={vad_endpoint_ms:.0f}ms)")
+                        if self.args.wake:
+                            low = final_tx.lower()
+                            w = self.args.wake.lower().strip()
+                            if w not in low:
+                                self.planner.cancel_speculative(cur_spec)
+                                if self.recorder is not None:
+                                    asyncio.create_task(
+                                        asyncio.to_thread(
+                                            self.recorder.save_clip,
+                                            full_audio,
+                                            "wake_ignored",
+                                            speech_dur_ms,
+                                            vad_endpoint_ms,
+                                            vad_metrics,
+                                            final_tx,
+                                            0,
+                                            engine,
+                                            stt_ms,
+                                            stt_conf,
+                                        )
+                                    )
+                                self.hud.set_state("LISTENING", f"Ignored (say '{self.args.wake} ...')")
+                                continue
+                            final_tx = final_tx[low.find(w) + len(w) :].strip(" ,.:;-")
+                            if not final_tx:
+                                self.planner.cancel_speculative(cur_spec)
+                                continue
+
+                        # Semantic barge-in routing (hear words first instead of blind energy kill)
+                        active_now = self._active_task is not None and not self._active_task.done()
+                        if active_now and was_bargein and self._turn_clf.api_key:
+                            goal_now = self.planner.active_goal() if hasattr(self.planner, "active_goal") else ""
+                            intent, conf, cls_ms = await self._turn_clf.classify_bargein(goal_now, final_tx)
+                            print(f"[TURN/BI] {intent} ({conf:.2f}, {cls_ms:.0f}ms) | {final_tx!r}")
+                            if intent == "stop":
+                                self.speaker.stop()
+                                c_ms = self.agent.trigger_bargein(reason="semantic_stop")
+                                self._active_task.cancel()
+                                if hasattr(self.planner, "clear_task_state"):
+                                    self.planner.clear_task_state()
+                                hold_buf = ""
+                                hold_deadline = 0.0
+                                if self.recorder is not None:
+                                    asyncio.create_task(
+                                        asyncio.to_thread(
+                                            self.recorder.save_clip,
+                                            full_audio,
+                                            "barge_in_stop",
+                                            speech_dur_ms,
+                                            vad_endpoint_ms,
+                                            vad_metrics,
+                                            final_tx,
+                                            0,
+                                            engine,
+                                            stt_ms,
+                                            stt_conf,
+                                        )
+                                    )
+                                self.hud.show_response("Stopped", kind="STOP", duration_s=3.5)
+                                self.hud.set_state("LISTENING", self._ready_badge())
+                                self.hud.set_transcript("Listening — say a command...", "LISTENING")
+                                print(f"[TURN/STOP] Aborted active task in {c_ms:.3f}ms")
+                                continue
+                            if intent in ("continue", "steer"):
+                                if hasattr(self.planner, "steer_active_task"):
+                                    self.planner.steer_active_task(final_tx, kind=intent)
+                                c_ms = self.agent.trigger_bargein(reason=f"semantic_{intent}")
+                                self._active_task.cancel()
+                                self.hud.set_state("THINKING", f"{intent.upper()} • Updating plan...")
+                                print(f"[TURN/{intent.upper()}] Preserved progress & re-planning ({c_ms:.3f}ms)")
+                            else:
+                                c_ms = self.agent.trigger_bargein(reason="semantic_replace")
+                                self._active_task.cancel()
+                                if hasattr(self.planner, "clear_task_state"):
+                                    self.planner.clear_task_state()
+                                self.hud.set_state("ABORTED", f"REPLACE • {c_ms:.2f}ms")
+                                print(f"[TURN/REPLACE] Cancelled old task for new command ({c_ms:.3f}ms)")
+                        elif not active_now and self._turn_clf.api_key and self.stt_mode != "moonshine":
+                            # Semantic end-of-turn hold: wait briefly for unfinished clauses instead of self-cancelling.
+                            candidate_tx = f"{hold_buf} {final_tx}".strip() if hold_buf else final_tx
+                            eot, conf, eot_ms = await self._turn_clf.classify_eot(candidate_tx)
+                            if eot == "hold" and conf >= 0.65:
+                                hold_buf = candidate_tx
+                                hold_deadline = time.monotonic() + 2.8
+                                hold_meta = {
+                                    "stt_ms": stt_ms,
+                                    "engine": engine,
+                                    "t_last_speech_ns": t_last_speech_ns,
+                                    "t_vad_end_ns": t_vad_end_ns,
+                                    "speech_dur_ms": speech_dur_ms,
+                                    "vad_endpoint_ms": vad_endpoint_ms,
+                                    "mean_sb_rms": float(vad_metrics.get("mean_sb_rms", 0.0) or 0.0),
+                                    "stt_conf": stt_conf,
+                                }
+                                if self.recorder is not None:
+                                    asyncio.create_task(
+                                        asyncio.to_thread(
+                                            self.recorder.save_clip,
+                                            full_audio,
+                                            "held_clause",
+                                            speech_dur_ms,
+                                            vad_endpoint_ms,
+                                            vad_metrics,
+                                            final_tx,
+                                            0,
+                                            engine,
+                                            stt_ms,
+                                            stt_conf,
+                                        )
+                                    )
+                                self.hud.set_state("LISTENING", "FINISHING • Keep speaking...")
+                                self.hud.set_transcript(hold_buf[-44:], "HEARING")
+                                print(f"[TURN/HOLD] ({conf:.2f}, {eot_ms:.0f}ms) {hold_buf!r}")
+                                continue
+                            if hold_buf:
+                                print(f"[TURN/JOIN] ({conf:.2f}, {eot_ms:.0f}ms) {candidate_tx!r}")
+                                final_tx = candidate_tx
+                                hold_buf = ""
+                                hold_deadline = 0.0
+                                hold_meta.clear()
+
+                        idx = self._cmd_idx
+                        if self.recorder is not None:
+                            asyncio.create_task(
+                                asyncio.to_thread(
+                                    self.recorder.save_clip,
+                                    full_audio,
+                                    "barge_in" if was_bargein else "accepted",
+                                    speech_dur_ms,
+                                    vad_endpoint_ms,
+                                    vad_metrics,
+                                    final_tx,
+                                    idx,
+                                    engine,
+                                    stt_ms,
+                                    stt_conf,
+                                )
+                            )
+                        _launch_command(
+                            final_tx,
+                            stt_ms_v=stt_ms,
+                            engine_v=engine,
+                            t_last_ns=t_last_speech_ns,
+                            t_end_ns=t_vad_end_ns,
+                            s_dur_ms=speech_dur_ms,
+                            v_end_ms=vad_endpoint_ms,
+                            spec_v=cur_spec,
+                            sb_rms=float(vad_metrics.get("mean_sb_rms", 0.0) or 0.0),
+                            s_conf=stt_conf,
+                        )
+        finally:
+            stop_ev.set()
+            bg_obs.stop()
+            if spec_plan is not None:
+                self.planner.cancel_speculative(spec_plan)
+            if self._preview_worker is not None:
+                self._preview_worker.close()
+            obs_task.cancel()
+            prev_task.cancel()
+            self.speaker.close()
+            self._google_stt.close()
+            if self._live_stt is not None:
+                await self._live_stt.close()
+            await self._turn_clf.close()
+            if self._gemini_stt is not None:
+                self._gemini_stt.close()
+            if self._groq_stt is not None:
+                self._groq_stt.close()
+            await asyncio.gather(obs_task, prev_task, return_exceptions=True)
+            await self.planner.close()
+            await self.agent.close()
+            print("\n" + self.logger.format_summary(), flush=True)
+
+
+def _parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Seabed — Real-time voice & visual HUD desktop agent")
+    p.add_argument("--stt", choices=["auto", "gemini-live", "gemini", "groq", "google", "moonshine", "whisper"], default="auto")
+    p.add_argument("--lang", default="en-IN", help="Online STT language tag (e.g. en-IN, en-US)")
+    p.add_argument("--wake", default="", help="Optional wake word (e.g. 'seabed')")
+    p.add_argument("--vad-threshold", type=float, default=0.004, help="Minimum speech-band RMS threshold for speech onset")
+    p.add_argument("--silence-ms", type=int, default=480, help="Silence duration (ms) before finalizing command")
+    p.add_argument("--bargein-ms", type=int, default=192, help="Sustained speech (ms) required to barge into active command")
+    p.add_argument("--echo-guard-ms", type=int, default=220, help="Post-action cooldown (ms) suppressing launch/click echo")
+    p.add_argument("--record-audio", action="store_true", help="Deprecated no-op (audio recording is now ON by default)")
+    p.add_argument("--no-record-audio", action="store_true", help="Disable saving 16kHz PCM16 mic clips + manifest.jsonl")
+    p.add_argument("--speculate", action="store_true", help="Enable opt-in Moonshine speculative LLM pre-dispatch")
+    p.add_argument("--no-speculate", action="store_true", help="Deprecated no-op (speculation is now opt-in via --speculate)")
+    p.add_argument("--log-dir", default="results/desktop_sessions", help="Directory for per-phase JSONL session logs")
+    p.add_argument("--mic-device", type=int, default=-1)
+    p.add_argument("--provider", default="", help="Override CUA_PROVIDER from .env")
+    p.add_argument("--model", default="", help="Override CUA_MODEL from .env")
+    p.add_argument("--monitor", type=int, default=1)
+    p.add_argument("--size", type=int, default=512, help="Vision fallback JPEG square size (default: 512)")
+    p.add_argument("--fps", type=float, default=10.0)
+    p.add_argument("--dry-run", action="store_true", help="Preview HUD & actions without clicking/typing")
+    p.add_argument("--gemini-live", action="store_true", help="Use native Gemini Live API (requires GEMINI_API_KEY)")
+    p.add_argument("--duplex", action="store_true", help="Use gemini-live-duplex-1 with --gemini-live")
+    p.add_argument("--speak", action="store_true", help="Play back Gemini Live voice replies")
+    p.add_argument("--no-tts", action="store_true", help="Disable local TTS replies for SAY/ASK/QUIT")
+    return p.parse_args()
+
+
+def main() -> None:
+    args = _parse_args()
+    ctrl_holder: list[SeabedController] = []
+
+    hud = SeabedHUD(
+        on_submit_text=lambda t: ctrl_holder[0].request_text_command(t) if ctrl_holder else None,
+        on_toggle_mute=lambda m: ctrl_holder[0].request_mute(m) if ctrl_holder else None,
+        on_stop=lambda: ctrl_holder[0].request_stop() if ctrl_holder else None,
+        on_close=lambda: ctrl_holder[0].request_shutdown() if ctrl_holder else None,
+        on_settings_saved=lambda s: ctrl_holder[0].request_settings_reload(s) if ctrl_holder else None,
+        initial_badge="Starting Seabed...",
+        initial_settings={"STT_LANG": args.lang},
+    )
+    ctrl = SeabedController(args, hud)
+    ctrl_holder.append(ctrl)
+    ctrl.start_thread()
+    hud.run()
+
+
+if __name__ == "__main__":
+    main()
