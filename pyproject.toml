@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "subsecond-cua"
-version = "1.0.0"
-description = "Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn — with incremental local versioning."
+name = "seabed"
+version = "1.1.0"
+description = "Seabed — Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

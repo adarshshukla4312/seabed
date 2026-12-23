@@ -10,7 +10,7 @@ from benchmark.mock_vlm import MockVLMServer
 from src.audio_bargein import SpeechEvent
 from src.baseline import TraditionalBaselineAgent
 from src.concurrent_agent import ConcurrentAgent
-from src.config import AblationConfig, ProviderConfig
+from src.config import AblationConfig, ProviderConfig, resolve_browser_launch_kwargs
 from src.executor import PlaywrightExecutor
 from src.perception import PlaywrightCaptureBackend
 from src.telemetry import now_ns
@@ -22,7 +22,7 @@ async def test_e2e_r7_s1_s3_s4_s5_s6() -> None:
     mock = MockVLMServer(port=8772, fast_mode=True).start()
     try:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
+            browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
             page = await browser.new_page(viewport={"width": 1280, "height": 720})
             cdp = await page.context.new_cdp_session(page)
             cap = PlaywrightCaptureBackend(page, cdp=cdp)

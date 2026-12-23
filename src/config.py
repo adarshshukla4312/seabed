@@ -103,6 +103,19 @@ def init_dpi_awareness() -> bool:
             return False
 
 
+def resolve_browser_launch_kwargs() -> dict:
+    """Return cross-platform Playwright Chromium launch kwargs (Windows/macOS/Linux)."""
+    import shutil
+
+    kwargs: dict = {"args": ["--no-sandbox", "--disable-gpu"] if sys.platform.startswith("linux") else []}
+    if sys.platform.startswith("linux"):
+        for cand in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
+            if os.path.exists(cand) or shutil.which(cand):
+                kwargs["executable_path"] = cand
+                break
+    return kwargs
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     """VLM provider routing configuration. Secrets are always read from env at call time."""

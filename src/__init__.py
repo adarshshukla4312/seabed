@@ -1,4 +1,4 @@
-"""subsecond-cua: Sub-second concurrent computer-use AI agent."""
+"""Seabed — Sub-second concurrent computer-use AI agent."""
 
 from pathlib import Path
 

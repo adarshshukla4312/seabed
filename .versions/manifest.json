@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "head": "1.0.0",
+  "head": "1.1.0",
   "versions": [
     {
       "version": "0.1.0",
@@ -66,6 +66,19 @@
       },
       "metric_deltas": {},
       "git_sha": "7918890"
+    },
+    {
+      "version": "1.1.0",
+      "parent": "1.0.0",
+      "timestamp": "2026-12-23T06:59:20+00:00",
+      "message": "Rebrand project to Seabed and add cross-platform Playwright browser auto-detection",
+      "added": 0,
+      "modified": 14,
+      "removed": 0,
+      "new_objects": 14,
+      "metrics": {},
+      "metric_deltas": {},
+      "git_sha": ""
     }
   ]
 }

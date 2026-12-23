@@ -1,4 +1,4 @@
-"""Incremental local versioning system for subsecond-cua.
+"""Incremental local versioning system for Seabed.
 
 Stores content-addressed incremental delta snapshots under .versions/:
   - .versions/manifest.json         Ordered ledger of versions, parent links, hashes, metrics & deltas
@@ -431,7 +431,7 @@ class LocalVersionStore:
 
 
 def _main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Incremental local versioning system for subsecond-cua")
+    parser = argparse.ArgumentParser(description="Incremental local versioning system for Seabed")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Show current version and pending file deltas")

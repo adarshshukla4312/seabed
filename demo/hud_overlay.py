@@ -64,7 +64,7 @@ if __name__ == "__main__":
             import tkinter as tk
 
             root = tk.Tk()
-            root.title("subsecond-cua HUD")
+            root.title("Seabed HUD")
             root.attributes("-topmost", True)
             root.attributes("-alpha", 0.88)
             root.geometry("360x110+20+20")
@@ -72,7 +72,7 @@ if __name__ == "__main__":
             root.overrideredirect(True)
             root.update_idletasks()
             apply_win32_capture_exclusion(root.winfo_id())
-            lbl = tk.Label(root, text="subsecond-cua | IDLE\nepoch=0 | 0 ms | $0.0000", bg="#0f172a", fg="#34d399", font=("Consolas", 11, "bold"), justify="left")
+            lbl = tk.Label(root, text="Seabed | IDLE\nepoch=0 | 0 ms | $0.0000", bg="#0f172a", fg="#34d399", font=("Consolas", 11, "bold"), justify="left")
             lbl.pack(padx=12, pady=12, anchor="w")
             root.mainloop()
         except Exception:

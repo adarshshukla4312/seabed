@@ -1,5 +1,5 @@
 PYTHON := .venv/bin/python
-PYTEST := .venv/bin/pytest
+PYTEST := $(PYTHON) -m pytest
 
 .PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo version-status version-log version-bump
 

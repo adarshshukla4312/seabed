@@ -1,0 +1,266 @@
+--- v1.0.0/Makefile
++++ v1.1.0/Makefile
+@@ -1,5 +1,5 @@
+ PYTHON := .venv/bin/python
+-PYTEST := .venv/bin/pytest
++PYTEST := $(PYTHON) -m pytest
+ 
+ .PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo version-status version-log version-bump
+ 
+--- v1.0.0/README.md
++++ v1.1.0/README.md
+@@ -1,4 +1,4 @@
+-# `subsecond-cua` — Sub-Second Concurrent Computer-Use AI Agent
++# Seabed — Sub-Second Concurrent Computer-Use AI Agent
+ 
+ > **Scogo AI Engineering Internship Challenge** — *"Put OpenAI's SkyDive to Operation theater: build a computer-use AI agent that continuously sees your screen, listens to your voice, and performs actions in under a second — without changing the underlying model."*
+ 
+@@ -127,7 +127,7 @@
+ ## Quickstart & 1-Command Reproduction
+ 
+ ```bash
+-git clone <your-repo-url> subsecond-cua && cd subsecond-cua
++git clone <your-repo-url> seabed && cd seabed
+ make setup              # creates .venv (Python 3.12), installs deps + moonshine-voice
+ make test               # 19/19 unit + E2E dry-run tests (S1, S3, S4, S5, S6)
+ make bench-dry-run      # full zero-cost dry-run using local SSE mock VLM
+--- v1.0.0/benchmark/collector.py
++++ v1.1.0/benchmark/collector.py
+@@ -17,7 +17,7 @@
+ 
+ 
+ def create_collector_app(log_path: Path | None = None) -> FastAPI:
+-    app = FastAPI(title="subsecond-cua Testbed Collector")
++    app = FastAPI(title="Seabed Testbed Collector")
+     events: deque[dict[str, Any]] = deque(maxlen=5000)
+     lock = threading.Lock()
+     state = {"modal_armed": False, "modal_delay_ms": 150}
+--- v1.0.0/benchmark/harness.py
++++ v1.1.0/benchmark/harness.py
+@@ -35,7 +35,7 @@
+ )
+ from src.baseline import TraditionalBaselineAgent
+ from src.concurrent_agent import ConcurrentAgent
+-from src.config import AblationConfig, ProviderConfig
++from src.config import AblationConfig, ProviderConfig, resolve_browser_launch_kwargs
+ from src.executor import PlaywrightExecutor
+ from src.perception import (
+     FrameDiffGate,
+@@ -49,11 +49,13 @@
+ 
+ def collect_env_metadata(provider_cfg: ProviderConfig, mode: str) -> dict[str, Any]:
+     """Record reproducible hardware/OS/runtime metadata without leaking ANY secrets."""
+-    chrome_ver = "unknown"
+-    try:
+-        chrome_ver = subprocess.check_output(["/usr/bin/google-chrome", "--version"], text=True).strip()
+-    except Exception:
+-        pass
++    chrome_ver = "playwright-chromium"
++    chrome_bin = resolve_browser_launch_kwargs().get("executable_path")
++    if chrome_bin:
++        try:
++            chrome_ver = subprocess.check_output([chrome_bin, "--version"], text=True).strip()
++        except Exception:
++            pass
+     return {
+         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+         "mode": mode,
+@@ -128,7 +130,7 @@
+     results: dict[str, Any] = {}
+ 
+     async with async_playwright() as pw:
+-        browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++        browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
+         page = await browser.new_page(viewport={"width": 1280, "height": 720})
+         cdp = await page.context.new_cdp_session(page)
+         await page.goto(f"{testbed_url}/?scenario=S1&seed=42")
+@@ -274,7 +276,7 @@
+         pace_s = args.pace_s
+ 
+         async with async_playwright() as pw:
+-            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++            browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
+             page = await browser.new_page(viewport={"width": 1280, "height": 720})
+             cdp = await page.context.new_cdp_session(page)
+             cap = PlaywrightCaptureBackend(page, cdp=cdp)
+@@ -511,7 +513,7 @@
+ 
+ 
+ def _parse_args() -> argparse.Namespace:
+-    p = argparse.ArgumentParser(description="subsecond-cua benchmark harness")
++    p = argparse.ArgumentParser(description="Seabed benchmark harness")
+     p.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
+     p.add_argument("--provider", choices=["gemini", "groq", "openrouter", "cloudflare", "mock"], default="gemini")
+     p.add_argument("--model", default="")
+--- v1.0.0/benchmark/mock_vlm.py
++++ v1.1.0/benchmark/mock_vlm.py
+@@ -77,7 +77,7 @@
+     When fast_mode=False (dry-run ablation), realistic relative timing simulates
+     PNG vs JPEG prefill, JSON vs DSL token decode, and prefix cache hits.
+     """
+-    app = FastAPI(title="subsecond-cua Mock VLM")
++    app = FastAPI(title="Seabed Mock VLM")
+     tmap = target_provider if target_provider is not None else {}
+ 
+     @app.get("/health")
+--- v1.0.0/demo/hud_overlay.py
++++ v1.1.0/demo/hud_overlay.py
+@@ -64,7 +64,7 @@
+             import tkinter as tk
+ 
+             root = tk.Tk()
+-            root.title("subsecond-cua HUD")
++            root.title("Seabed HUD")
+             root.attributes("-topmost", True)
+             root.attributes("-alpha", 0.88)
+             root.geometry("360x110+20+20")
+@@ -72,7 +72,7 @@
+             root.overrideredirect(True)
+             root.update_idletasks()
+             apply_win32_capture_exclusion(root.winfo_id())
+-            lbl = tk.Label(root, text="subsecond-cua | IDLE\nepoch=0 | 0 ms | $0.0000", bg="#0f172a", fg="#34d399", font=("Consolas", 11, "bold"), justify="left")
++            lbl = tk.Label(root, text="Seabed | IDLE\nepoch=0 | 0 ms | $0.0000", bg="#0f172a", fg="#34d399", font=("Consolas", 11, "bold"), justify="left")
+             lbl.pack(padx=12, pady=12, anchor="w")
+             root.mainloop()
+         except Exception:
+--- v1.0.0/demo/record_demo.py
++++ v1.1.0/demo/record_demo.py
+@@ -18,6 +18,7 @@
+ from playwright.async_api import async_playwright
+ 
+ from demo.web_dashboard import create_dashboard_app
++from src.config import resolve_browser_launch_kwargs
+ 
+ OUT_DIR = Path(__file__).resolve().parent.parent / "results"
+ FRAMES_DIR = Path(__file__).resolve().parent / "frames"
+@@ -48,7 +49,7 @@
+     keyframes: list[tuple[str, Path]] = []
+     try:
+         async with async_playwright() as pw:
+-            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++            browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
+             page = await browser.new_page(viewport={"width": 1280, "height": 720})
+             for sc, dur_s in scenes:
+                 await page.goto(f"http://127.0.0.1:8781/?scene={sc}")
+--- v1.0.0/demo/web_dashboard.py
++++ v1.1.0/demo/web_dashboard.py
+@@ -33,7 +33,7 @@
+ <head>
+ <meta charset="UTF-8" />
+ <meta name="viewport" content="width=1280, initial-scale=1.0" />
+-<title>subsecond-cua — Split-Screen Demo (R0 vs R7)</title>
++<title>Seabed — Split-Screen Demo (R0 vs R7)</title>
+ <style>
+   * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, system-ui, -apple-system, sans-serif; }
+   body { background: #090e1a; color: #f8fafc; width: 1280px; height: 720px; overflow: hidden; padding: 14px 18px; }
+@@ -76,7 +76,7 @@
+ </head>
+ <body>
+   <div class="header">
+-    <div class="title"><span>subsecond-cua</span> &mdash; Traditional Sequential (R0) vs Concurrent 4-Loop (R7)</div>
++    <div class="title"><span>Seabed</span> &mdash; Traditional Sequential (R0) vs Concurrent 4-Loop (R7)</div>
+     <div class="pills">
+       <span class="pill" id="model-pill">Model: gemini-3.5-flash-lite</span>
+       <span class="pill pill-green" id="scen-pill">S1: Static Target</span>
+@@ -360,7 +360,7 @@
+ 
+ 
+ def create_dashboard_app() -> FastAPI:
+-    app = FastAPI(title="subsecond-cua Split-Screen Demo Dashboard")
++    app = FastAPI(title="Seabed Split-Screen Demo Dashboard")
+     slot = FrameSlot()
+     bridges: list[WebRTCCaptureBridge] = []
+ 
+--- v1.0.0/pyproject.toml
++++ v1.1.0/pyproject.toml
+@@ -3,9 +3,9 @@
+ build-backend = "setuptools.build_meta"
+ 
+ [project]
+-name = "subsecond-cua"
+-version = "1.0.0"
+-description = "Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn — with incremental local versioning."
++name = "seabed"
++version = "1.1.0"
++description = "Seabed — Sub-second concurrent computer-use AI agent solving backpressure, stale coordinates, mid-sentence barge-in, and idle cost burn."
+ readme = "README.md"
+ requires-python = ">=3.11"
+ dependencies = [
+--- v1.0.0/src/__init__.py
++++ v1.1.0/src/__init__.py
+@@ -1,4 +1,4 @@
+-"""subsecond-cua: Sub-second concurrent computer-use AI agent."""
++"""Seabed — Sub-second concurrent computer-use AI agent."""
+ 
+ from pathlib import Path
+ 
+--- v1.0.0/src/config.py
++++ v1.1.0/src/config.py
+@@ -101,6 +101,19 @@
+             return True
+         except Exception:
+             return False
++
++
++def resolve_browser_launch_kwargs() -> dict:
++    """Return cross-platform Playwright Chromium launch kwargs (Windows/macOS/Linux)."""
++    import shutil
++
++    kwargs: dict = {"args": ["--no-sandbox", "--disable-gpu"] if sys.platform.startswith("linux") else []}
++    if sys.platform.startswith("linux"):
++        for cand in ("/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"):
++            if os.path.exists(cand) or shutil.which(cand):
++                kwargs["executable_path"] = cand
++                break
++    return kwargs
+ 
+ 
+ @dataclass(frozen=True)
+--- v1.0.0/src/llm_client.py
++++ v1.1.0/src/llm_client.py
+@@ -152,7 +152,7 @@
+         self._action_history.clear()
+ 
+     def _build_headers(self) -> dict[str, str]:
+-        headers = {"Content-Type": "application/json", "User-Agent": "subsecond-cua/1.0"}
++        headers = {"Content-Type": "application/json", "User-Agent": "seabed/1.0"}
+         key = self.provider_cfg.get_api_key()
+         if self.provider_cfg.provider != "gemini" and key:
+             headers["Authorization"] = f"Bearer {key}"
+--- v1.0.0/src/versioning.py
++++ v1.1.0/src/versioning.py
+@@ -1,4 +1,4 @@
+-"""Incremental local versioning system for subsecond-cua.
++"""Incremental local versioning system for Seabed.
+ 
+ Stores content-addressed incremental delta snapshots under .versions/:
+   - .versions/manifest.json         Ordered ledger of versions, parent links, hashes, metrics & deltas
+@@ -431,7 +431,7 @@
+ 
+ 
+ def _main(argv: list[str] | None = None) -> int:
+-    parser = argparse.ArgumentParser(description="Incremental local versioning system for subsecond-cua")
++    parser = argparse.ArgumentParser(description="Incremental local versioning system for Seabed")
+     sub = parser.add_subparsers(dest="cmd", required=True)
+ 
+     sub.add_parser("status", help="Show current version and pending file deltas")
+--- v1.0.0/tests/test_e2e_dryrun.py
++++ v1.1.0/tests/test_e2e_dryrun.py
+@@ -10,7 +10,7 @@
+ from src.audio_bargein import SpeechEvent
+ from src.baseline import TraditionalBaselineAgent
+ from src.concurrent_agent import ConcurrentAgent
+-from src.config import AblationConfig, ProviderConfig
++from src.config import AblationConfig, ProviderConfig, resolve_browser_launch_kwargs
+ from src.executor import PlaywrightExecutor
+ from src.perception import PlaywrightCaptureBackend
+ from src.telemetry import now_ns
+@@ -22,7 +22,7 @@
+     mock = MockVLMServer(port=8772, fast_mode=True).start()
+     try:
+         async with async_playwright() as pw:
+-            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
++            browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
+             page = await browser.new_page(viewport={"width": 1280, "height": 720})
+             cdp = await page.context.new_cdp_session(page)
+             cap = PlaywrightCaptureBackend(page, cdp=cdp)

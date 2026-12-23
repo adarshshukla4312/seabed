@@ -152,7 +152,7 @@ class UnifiedVLMClient:
         self._action_history.clear()
 
     def _build_headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json", "User-Agent": "subsecond-cua/1.0"}
+        headers = {"Content-Type": "application/json", "User-Agent": "seabed/1.0"}
         key = self.provider_cfg.get_api_key()
         if self.provider_cfg.provider != "gemini" and key:
             headers["Authorization"] = f"Bearer {key}"

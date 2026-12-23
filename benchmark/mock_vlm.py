@@ -77,7 +77,7 @@ def create_mock_vlm_app(
     When fast_mode=False (dry-run ablation), realistic relative timing simulates
     PNG vs JPEG prefill, JSON vs DSL token decode, and prefix cache hits.
     """
-    app = FastAPI(title="subsecond-cua Mock VLM")
+    app = FastAPI(title="Seabed Mock VLM")
     tmap = target_provider if target_provider is not None else {}
 
     @app.get("/health")

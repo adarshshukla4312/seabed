@@ -33,7 +33,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=1280, initial-scale=1.0" />
-<title>subsecond-cua — Split-Screen Demo (R0 vs R7)</title>
+<title>Seabed — Split-Screen Demo (R0 vs R7)</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; font-family: Inter, system-ui, -apple-system, sans-serif; }
   body { background: #090e1a; color: #f8fafc; width: 1280px; height: 720px; overflow: hidden; padding: 14px 18px; }
@@ -76,7 +76,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="header">
-    <div class="title"><span>subsecond-cua</span> &mdash; Traditional Sequential (R0) vs Concurrent 4-Loop (R7)</div>
+    <div class="title"><span>Seabed</span> &mdash; Traditional Sequential (R0) vs Concurrent 4-Loop (R7)</div>
     <div class="pills">
       <span class="pill" id="model-pill">Model: gemini-3.5-flash-lite</span>
       <span class="pill pill-green" id="scen-pill">S1: Static Target</span>
@@ -360,7 +360,7 @@ init();
 
 
 def create_dashboard_app() -> FastAPI:
-    app = FastAPI(title="subsecond-cua Split-Screen Demo Dashboard")
+    app = FastAPI(title="Seabed Split-Screen Demo Dashboard")
     slot = FrameSlot()
     bridges: list[WebRTCCaptureBridge] = []
 

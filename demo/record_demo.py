@@ -18,6 +18,7 @@ import uvicorn
 from playwright.async_api import async_playwright
 
 from demo.web_dashboard import create_dashboard_app
+from src.config import resolve_browser_launch_kwargs
 
 OUT_DIR = Path(__file__).resolve().parent.parent / "results"
 FRAMES_DIR = Path(__file__).resolve().parent / "frames"
@@ -48,7 +49,7 @@ async def record(out_mp4: Path = OUT_DIR / "demo_split_screen.mp4", fps: int = 1
     keyframes: list[tuple[str, Path]] = []
     try:
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
+            browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
             page = await browser.new_page(viewport={"width": 1280, "height": 720})
             for sc, dur_s in scenes:
                 await page.goto(f"http://127.0.0.1:8781/?scene={sc}")

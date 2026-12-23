@@ -35,7 +35,7 @@ from src.audio_bargein import (
 )
 from src.baseline import TraditionalBaselineAgent
 from src.concurrent_agent import ConcurrentAgent
-from src.config import AblationConfig, ProviderConfig
+from src.config import AblationConfig, ProviderConfig, resolve_browser_launch_kwargs
 from src.executor import PlaywrightExecutor
 from src.perception import (
     FrameDiffGate,
@@ -49,11 +49,13 @@ from src.webrtc_bridge import benchmark_webrtc_loopback
 
 def collect_env_metadata(provider_cfg: ProviderConfig, mode: str) -> dict[str, Any]:
     """Record reproducible hardware/OS/runtime metadata without leaking ANY secrets."""
-    chrome_ver = "unknown"
-    try:
-        chrome_ver = subprocess.check_output(["/usr/bin/google-chrome", "--version"], text=True).strip()
-    except Exception:
-        pass
+    chrome_ver = "playwright-chromium"
+    chrome_bin = resolve_browser_launch_kwargs().get("executable_path")
+    if chrome_bin:
+        try:
+            chrome_ver = subprocess.check_output([chrome_bin, "--version"], text=True).strip()
+        except Exception:
+            pass
     return {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "mode": mode,
@@ -128,7 +130,7 @@ async def run_tradeoff_benchmarks(out_dir: Path, testbed_url: str) -> dict[str, 
     results: dict[str, Any] = {}
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
+        browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
         page = await browser.new_page(viewport={"width": 1280, "height": 720})
         cdp = await page.context.new_cdp_session(page)
         await page.goto(f"{testbed_url}/?scenario=S1&seed=42")
@@ -274,7 +276,7 @@ async def run_benchmark(args: argparse.Namespace) -> None:
         pace_s = args.pace_s
 
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox", "--disable-gpu"])
+            browser = await pw.chromium.launch(**resolve_browser_launch_kwargs())
             page = await browser.new_page(viewport={"width": 1280, "height": 720})
             cdp = await page.context.new_cdp_session(page)
             cap = PlaywrightCaptureBackend(page, cdp=cdp)
@@ -511,7 +513,7 @@ async def run_benchmark(args: argparse.Namespace) -> None:
 
 
 def _parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="subsecond-cua benchmark harness")
+    p = argparse.ArgumentParser(description="Seabed benchmark harness")
     p.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
     p.add_argument("--provider", choices=["gemini", "groq", "openrouter", "cloudflare", "mock"], default="gemini")
     p.add_argument("--model", default="")

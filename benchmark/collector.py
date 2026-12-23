@@ -17,7 +17,7 @@ TESTBED_HTML = Path(__file__).resolve().parent / "testbed" / "index.html"
 
 
 def create_collector_app(log_path: Path | None = None) -> FastAPI:
-    app = FastAPI(title="subsecond-cua Testbed Collector")
+    app = FastAPI(title="Seabed Testbed Collector")
     events: deque[dict[str, Any]] = deque(maxlen=5000)
     lock = threading.Lock()
     state = {"modal_armed": False, "modal_delay_ms": 150}

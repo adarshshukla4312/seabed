@@ -1,4 +1,4 @@
-# `subsecond-cua` — Sub-Second Concurrent Computer-Use AI Agent
+# Seabed — Sub-Second Concurrent Computer-Use AI Agent
 
 > **Scogo AI Engineering Internship Challenge** — *"Put OpenAI's SkyDive to Operation theater: build a computer-use AI agent that continuously sees your screen, listens to your voice, and performs actions in under a second — without changing the underlying model."*
 
@@ -127,7 +127,7 @@ python -m src.versioning rollback 0.3.0
 ## Quickstart & 1-Command Reproduction
 
 ```bash
-git clone <your-repo-url> subsecond-cua && cd subsecond-cua
+git clone <your-repo-url> seabed && cd seabed
 make setup              # creates .venv (Python 3.12), installs deps + moonshine-voice
 make test               # 19/19 unit + E2E dry-run tests (S1, S3, S4, S5, S6)
 make bench-dry-run      # full zero-cost dry-run using local SSE mock VLM
