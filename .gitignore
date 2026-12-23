@@ -21,6 +21,8 @@ build/
 tmp/
 /results/dry_run/
 /results/calibration/
+/results/desktop_sessions/
+/results/live_isoquant/
 benchmark/replay_audio/*.raw
 demo/frames/
 
