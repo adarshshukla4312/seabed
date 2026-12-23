@@ -128,7 +128,7 @@ class BackgroundScreenObserver:
 SYSTEM_PROMPT_DESKTOP = (
     "Windows 11 GUI desktop agent. Coords 0..1000 (x:left..right, y:top..bottom).\n"
     "Reply ONLY with DSL lines (no markdown):\n"
-    "L <app>            (launch/open Windows app directly: brave, chrome, edge, explorer, notepad, calc, code, terminal, settings)\n"
+    "L <app>            (launch/open Windows app directly)\n"
     "C <x> <y> <label>  (left click VISIBLE element)\n"
     "D <x> <y> <label>  (double click)\n"
     "R <x> <y> <label>  (right click)\n"
@@ -138,8 +138,7 @@ SYSTEM_PROMPT_DESKTOP = (
     "W <ms>             (wait ms)\n"
     "DONE\n"
     "RULES:\n"
-    "- To open/launch ANY app (Brave, File Manager/Explorer, Notepad, Edge, Chrome, Settings, VS Code, Terminal, Calculator), ALWAYS use `L <app>`!\n"
-    "  Ex: `L brave\\nDONE` or `L explorer\\nDONE`\n"
+    "- To open/launch ANY app, ALWAYS use `L <app>` then `DONE`.\n"
     "- NEVER click coordinates for an app/icon that is NOT clearly visible in the screenshot."
 )
 

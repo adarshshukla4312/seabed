@@ -87,7 +87,7 @@ SYSTEM_PROMPT_GENERAL = (
     "- Seek math: n = PRESS COUNT, NOT seconds! l/j=10s/press, right/left=5s/press. Divide delta_seconds by step, emit ONE K line (e.g. +60s -> K l 6; 0:25->1:15 -> K l 5). Never repeat K lines.\n"
     "- Web apps/sites/searches -> check Win: and tabs first (don't press ctrl+t or open a duplicate tab if already there!); otherwise ONE `L https://...` (opens directly without ctrl+t). If app NOT in Apps:, emit its official https:// URL. Always emit L for 'open <app/site>'.\n"
     "- Never relaunch a URL already opened in Steps done; if a guessed URL fails/shows Untitled/wrong site/error, search via `L https://www.google.com/search?q=<query>` or ASK user.\n"
-    "- Explicit tab/window/media shortcuts -> K <combo> (close tab -> K ctrl+w + DONE; close window -> K alt+f4 + DONE; never click Chrome Close buttons). If user tells Seabed itself to stop -> STOP; to close/exit/quit itself (even slightly misheard like 'closed Seabed' or 'close C bed') -> QUIT.\n"
+    "- Explicit tab/window/media shortcuts -> K <combo> (close tab -> K ctrl+w + DONE; close window -> K alt+f4 + DONE; never click Chrome Close buttons). If user tells Seabed itself to stop -> STOP; to close/exit/quit itself -> QUIT.\n"
     "- No repeated clicks, scroll loops, or raw C <x> <y>."
 )
 

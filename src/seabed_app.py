@@ -379,11 +379,6 @@ class SeabedController:
         mode = self.stt_mode
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-        if self._turn_clf.api_key:
-            try:
-                await self._turn_clf.start()
-            except Exception:
-                pass
         snap_ctx = self.os_slot.get()
         ui_lbls = (
             [e.name for e in snap_ctx.elements if not e.is_chrome and e.name][:16]

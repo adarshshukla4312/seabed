@@ -584,13 +584,23 @@ class TestVADAndSTTBias(unittest.TestCase):
         self.assertEqual(tx, "Close this tab.")
 
     def test_gemini_live_stt_turn_isolation_and_cleaning(self) -> None:
-        from src.audio_bargein import GeminiLiveSTT, _clean_stt_text, _float32_to_pcm16_bytes
+        from src.audio_bargein import (
+            GeminiLiveSTT,
+            _clean_stt_text,
+            _float32_to_normalized_pcm16_bytes,
+            _float32_to_pcm16_bytes,
+        )
         import numpy as np
 
         self.assertEqual(_clean_stt_text(". Close this tab."), "Close this tab.")
         self.assertEqual(_clean_stt_text("  -- Open Notepad"), "Open Notepad")
         pcm = _float32_to_pcm16_bytes(np.array([0.0, 1.0, -1.0], dtype=np.float32))
         self.assertEqual(len(pcm), 6)
+        quiet = np.array([0.0, 0.05, -0.05], dtype=np.float32)
+        raw_s16 = np.frombuffer(_float32_to_pcm16_bytes(quiet), dtype="<i2")
+        norm_s16 = np.frombuffer(_float32_to_normalized_pcm16_bytes(quiet), dtype="<i2")
+        self.assertLess(int(np.max(np.abs(raw_s16))), 2000)
+        self.assertGreater(int(np.max(np.abs(norm_s16))), 15000)
 
         interims: list[str] = []
         stt = GeminiLiveSTT(api_key="test", on_interim=interims.append)

@@ -585,13 +585,7 @@ class MoonshineStreamingSTT:
 class FasterWhisperSTT:
     """High-accuracy local CPU STT using faster-whisper (CTranslate2 int8, no PyTorch)."""
 
-    DEFAULT_PROMPT = (
-        "Seabed desktop voice assistant. "
-        "Open WhatsApp, Brave browser, Chrome, Edge, VS Code, Notepad, YouTube, Settings, "
-        "Spotify, Discord, Slack, Telegram, GitHub, Gmail, ChatGPT, Claude, Word, Excel, PowerPoint, "
-        "Terminal, File Explorer, Calculator. Click, double click, right click, type, scroll, press enter, close tab. "
-        "Stop Seabed, quit Seabed."
-    )
+    DEFAULT_PROMPT = "Seabed desktop voice assistant."
 
     def __init__(self, model_size: str = "base.en", initial_prompt: str = DEFAULT_PROMPT) -> None:
         self.model_size = model_size
@@ -869,7 +863,8 @@ def _trim_silence(audio_f32: np.ndarray, sample_rate: int = SAMPLE_RATE, pad_ms:
     return core
 
 
-def _float32_to_pcm16_bytes(audio_f32: np.ndarray) -> bytes:
+def _float32_to_normalized_pcm16_bytes(audio_f32: np.ndarray) -> bytes:
+    """Peak-normalize a complete utterance and encode as little-endian 16-bit PCM bytes."""
     arr = audio_f32.astype(np.float32, copy=True)
     peak = float(np.max(np.abs(arr))) if arr.size else 0.0
     if peak > 0.003:
@@ -882,7 +877,7 @@ def _float32_to_ulaw_wav_bytes(audio_f32: np.ndarray, sample_rate: int = SAMPLE_
     """Pure-NumPy ITU-T G.711 mu-law WAV encoder (50% size of PCM16, bit-exact with audioop.lin2ulaw)."""
     import struct
 
-    pcm16_bytes = _float32_to_pcm16_bytes(audio_f32)
+    pcm16_bytes = _float32_to_normalized_pcm16_bytes(audio_f32)
     samples = np.frombuffer(pcm16_bytes, dtype="<i2").astype(np.int32)
     # Standard ITU-T G.711 mu-law (matches Python audioop.lin2ulaw bit-for-bit)
     # Note: G.711 uses one's-complement magnitude for negative samples (~s == -s - 1).
@@ -909,7 +904,7 @@ def _float32_to_ulaw_wav_bytes(audio_f32: np.ndarray, sample_rate: int = SAMPLE_
 def _float32_to_wav_bytes(audio_f32: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
     import io
 
-    pcm16 = _float32_to_pcm16_bytes(audio_f32)
+    pcm16 = _float32_to_normalized_pcm16_bytes(audio_f32)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
@@ -971,7 +966,7 @@ class GoogleCloudWebSTT:
         self.load()
         t0 = time.perf_counter_ns()
         url = self._ensure_url()
-        pcm16 = _float32_to_pcm16_bytes(audio_f32)
+        pcm16 = _float32_to_normalized_pcm16_bytes(audio_f32)
         resp = self._client.post(
             url,
             content=pcm16,
