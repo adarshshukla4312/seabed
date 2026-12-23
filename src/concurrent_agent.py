@@ -307,12 +307,16 @@ class ConcurrentAgent:
                     tr.extra["roi_mad"] = verdict.roi_mad
                     tr.extra["staleness_cpu_ms"] = verdict.check_ms
                     if verdict.safe:
-                        px, py = map_norm_to_screen(act.x, act.y, fresh.win_rect)
-                        ok3, reason3 = await check_dom_label_tier3(self.capture.page, px, py, act.label)
-                        if not ok3:
-                            verdict_safe = False
-                            tr.extra["staleness_tier"] = "tier3_label"
-                            tr.extra["staleness_reason"] = reason3
+                        page = getattr(self.capture, "page", None)
+                        if page is not None:
+                            px, py = map_norm_to_screen(act.x, act.y, fresh.win_rect)
+                            ok3, reason3 = await check_dom_label_tier3(page, px, py, act.label)
+                            if not ok3:
+                                verdict_safe = False
+                                tr.extra["staleness_tier"] = "tier3_label"
+                                tr.extra["staleness_reason"] = reason3
+                            else:
+                                verdict_safe = True
                         else:
                             verdict_safe = True
                     else:
@@ -349,8 +353,14 @@ class ConcurrentAgent:
         infer_task = asyncio.create_task(_infer_worker())
         self.state.active_infer_task = infer_task
         exec_task = asyncio.create_task(_execute_worker())
-        await asyncio.gather(infer_task, exec_task, return_exceptions=True)
+        gather_res = await asyncio.gather(infer_task, exec_task, return_exceptions=True)
         tr.t_all_actions_done_ns = now_ns()
+
+        for res_item in gather_res:
+            if isinstance(res_item, BaseException) and not isinstance(res_item, asyncio.CancelledError):
+                if tr.outcome == "ok":
+                    tr.outcome = f"error:{type(res_item).__name__}"
+                tr.extra["error"] = f"{type(res_item).__name__}: {res_item}"
 
         # Copy metrics into TraceContext
         tr.raw_output = metrics.raw_text

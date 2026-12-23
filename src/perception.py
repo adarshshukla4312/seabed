@@ -191,7 +191,7 @@ def decode_image_bytes(raw: bytes) -> np.ndarray:
 
 
 class CaptureBackend(Protocol):
-    async def grab_frame(self, frame_id: int) -> FrameSnapshot: ...
+    async def grab_frame(self, frame_id: int, fmt: str = "jpeg", quality: int = 85) -> FrameSnapshot: ...
 
 
 class PlaywrightCaptureBackend:
@@ -278,8 +278,9 @@ class DesktopCaptureBackend:
                 return "win32-default"
         return "desktop-default"
 
-    async def grab_frame(self, frame_id: int) -> FrameSnapshot:
+    async def grab_frame(self, frame_id: int, fmt: str = "jpeg", quality: int = 85) -> FrameSnapshot:
         t0 = time.perf_counter_ns()
+        left, top = 0, 0
         if self._dxcam is not None:
             bgr = self._dxcam.grab()
             if bgr is None:
@@ -287,6 +288,7 @@ class DesktopCaptureBackend:
         else:
             assert self._mss is not None
             mon = self._mss.monitors[self.monitor_index]
+            left, top = int(mon.get("left", 0)), int(mon.get("top", 0))
             shot = self._mss.grab(mon)
             bgr = np.array(shot, dtype=np.uint8)[:, :, :3]
         cap_ms = round((time.perf_counter_ns() - t0) / 1_000_000.0, 3)
@@ -300,7 +302,7 @@ class DesktopCaptureBackend:
             width=w,
             height=h,
             active_window_id=self._active_window_id(),
-            win_rect=(0, 0, w, h),
+            win_rect=(left, top, w, h),
             capture_ms=cap_ms,
         )
 

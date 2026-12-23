@@ -7,18 +7,49 @@ import sys
 from dataclasses import dataclass, field
 from typing import Literal
 
-ProviderName = Literal["groq", "gemini", "openrouter", "cloudflare", "openai_compat", "mock"]
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except Exception:
+    pass
+
+ProviderName = Literal["groq", "gemini", "openrouter", "cloudflare", "isoquant", "openai_compat", "mock"]
 RungName = Literal["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
 
 # Pinned model snapshots — identical across R0..R7 for fair ablation!
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-3.1-flash-lite-preview",
+    "gemini": "gemini-3.5-flash-lite",
     "groq": "qwen/qwen3.8-27b",
     "openrouter": "google/gemini-3.1-flash-lite",
     "cloudflare": "@cf/meta/llama-4-scout-17b-16e-instruct",
+    "isoquant": "deepseek-v4.1-flash",
     "openai_compat": "default",
     "mock": "mock/gemini-3.1-flash-lite-sim",
 }
+
+# Ordered fast failover candidates (provider, model, reasoning_effort, supports_vision).
+# Preserves DEFAULT_MODELS untouched for benchmark parity.
+FAST_FAILOVER_MODELS: tuple[tuple[str, str, str, bool], ...] = (
+    ("isoquant", "deepseek-v4.1-flash", "none", True),
+    ("gemini", "gemini-3.5-flash-lite", "none", True),
+    ("groq", "openai/gpt-oss-120b", "low", False),
+    ("groq", "openai/gpt-oss-20b", "low", False),
+)
+
+TEXT_ONLY_MODEL_SUBSTRINGS: tuple[str, ...] = ("gpt-oss",)
+
+
+def model_supports_vision(model: str) -> bool:
+    low = (model or "").lower()
+    return not any(tok in low for tok in TEXT_ONLY_MODEL_SUBSTRINGS)
+
+
+def default_reasoning_effort(model: str, fallback: str = "none") -> str:
+    low = (model or "").lower()
+    if "gpt-oss" in low:
+        return "low"
+    return fallback
 
 # Approximate list pricing ($ per 1M tokens) for cost-burn telemetry estimation.
 # Note: Free tiers report $0.00 actual spend; we also track notional equivalent $/hr.
@@ -27,8 +58,11 @@ MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.1-flash-lite-preview": (0.25, 1.50),
     "gemini-2.5-flash-lite": (0.10, 0.40),
     "qwen/qwen3.8-27b": (0.20, 0.40),
+    "openai/gpt-oss-20b": (0.10, 0.30),
+    "openai/gpt-oss-120b": (0.15, 0.60),
     "google/gemini-3.1-flash-lite": (0.25, 1.50),
     "@cf/meta/llama-4-scout-17b-16e-instruct": (0.10, 0.30),
+    "deepseek-v4.1-flash": (0.06, 0.39),
     "mock/gemini-3.5-flash-lite-sim": (0.30, 2.50),
     "mock/qwen3.8-27b-sim": (0.20, 0.40),
 }
@@ -113,6 +147,16 @@ def resolve_browser_launch_kwargs() -> dict:
             if os.path.exists(cand) or shutil.which(cand):
                 kwargs["executable_path"] = cand
                 break
+    elif sys.platform == "win32":
+        for cand in (
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ):
+            if os.path.exists(cand):
+                kwargs["executable_path"] = cand
+                break
     return kwargs
 
 
@@ -144,6 +188,8 @@ class ProviderConfig:
         if self.provider == "cloudflare":
             acct = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
             return f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/v1"
+        if self.provider == "isoquant":
+            return "https://api.isoquant.ai/v1"
         if self.provider == "openai_compat":
             return os.environ.get("OPENAI_COMPAT_BASE_URL", "http://127.0.0.1:8770/v1").rstrip("/")
         return "http://127.0.0.1:8770/v1"
@@ -160,6 +206,7 @@ class ProviderConfig:
             "groq": "GROQ_API_KEY",
             "openrouter": "OPENROUTER_API_KEY",
             "cloudflare": "CLOUDFLARE_API_TOKEN",
+            "isoquant": "ISOQUANT_API_KEY",
             "openai_compat": "OPENAI_COMPAT_API_KEY",
             "mock": "",
         }.get(self.provider, "")
@@ -178,12 +225,25 @@ class ProviderConfig:
         return (uncached * p_rate + cached_tokens * p_rate * disc + completion_tokens * c_rate) / 1_000_000.0
 
     @classmethod
-    def from_env(cls, provider_override: str | None = None, mock_url: str | None = None) -> "ProviderConfig":
-        prov = (provider_override or os.environ.get("CUA_PROVIDER", "gemini")).lower()
+    def from_env(
+        cls,
+        provider_override: str | None = None,
+        mock_url: str | None = None,
+        model_override: str | None = None,
+        reasoning_effort: str | None = None,
+    ) -> "ProviderConfig":
+        env_prov = os.environ.get("CUA_PROVIDER", "gemini").lower()
+        prov = (provider_override or env_prov).lower()
         if prov == "mock":
-            return cls(provider="mock", model=DEFAULT_MODELS["mock"], base_url=mock_url or "http://127.0.0.1:8770/v1")
-        model = os.environ.get("CUA_MODEL", "") or DEFAULT_MODELS.get(prov, "")
-        return cls(provider=prov, model=model)  # type: ignore[arg-type]
+            return cls(provider="mock", model=model_override or DEFAULT_MODELS["mock"], base_url=mock_url or "http://127.0.0.1:8770/v1")
+        if model_override:
+            model = model_override
+        elif not provider_override or prov == env_prov:
+            model = os.environ.get("CUA_MODEL", "") or DEFAULT_MODELS.get(prov, "")
+        else:
+            model = DEFAULT_MODELS.get(prov, "")
+        re_eff = reasoning_effort if reasoning_effort is not None else default_reasoning_effort(model, "none")
+        return cls(provider=prov, model=model, reasoning_effort=re_eff)  # type: ignore[arg-type]
 
 
 @dataclass(frozen=True)
@@ -229,6 +289,8 @@ class AblationConfig:
 
     @property
     def system_prompt(self) -> str:
+        if self.extra.get("system_prompt"):
+            return str(self.extra["system_prompt"])
         return SYSTEM_PROMPT_OPT if self.use_compact_dsl else SYSTEM_PROMPT_BASE
 
     @classmethod

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.config import init_dpi_awareness
-from src.dsl import ParsedAction
+from src.dsl import MAX_KEY_REPEAT, ParsedAction
 from src.perception import map_norm_to_screen
 
 
@@ -107,7 +107,11 @@ class LinuxX11Executor:
             subprocess.run([self._xdotool, "type", "--delay", "0", action.text], check=False)
             return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
         if action.kind == "key":
-            subprocess.run([self._xdotool, "key", action.key], check=False)
+            rep = max(1, min(MAX_KEY_REPEAT, int(getattr(action, "repeat", 1) or 1)))
+            for i in range(rep):
+                subprocess.run([self._xdotool, "key", action.key], check=False)
+                if rep > 1 and i < rep - 1:
+                    await asyncio.sleep(0.02)
             return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
         return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
 
@@ -115,8 +119,127 @@ class LinuxX11Executor:
 class Win32Executor:
     """Raw ctypes Win32 SendInput executor with mandatory per-monitor DPI awareness."""
 
-    def __init__(self) -> None:
+    _VK_MAP: dict[str, int] = {
+        "backspace": 0x08,
+        "tab": 0x09,
+        "enter": 0x0D,
+        "return": 0x0D,
+        "shift": 0x10,
+        "ctrl": 0x11,
+        "control": 0x11,
+        "alt": 0x12,
+        "esc": 0x1B,
+        "escape": 0x1B,
+        "space": 0x20,
+        "pageup": 0x21,
+        "pagedown": 0x22,
+        "end": 0x23,
+        "home": 0x24,
+        "left": 0x25,
+        "up": 0x26,
+        "right": 0x27,
+        "down": 0x28,
+        "delete": 0x2E,
+        "del": 0x2E,
+        "win": 0x5B,
+        "meta": 0x5B,
+        "cmd": 0x5B,
+        "plus": 0xBB,
+        "equals": 0xBB,
+        "minus": 0xBD,
+        "volume_mute": 0xAD,
+        "mute": 0xAD,
+        "volume_down": 0xAE,
+        "volume_up": 0xAF,
+        "media_next": 0xB0,
+        "media_prev": 0xB1,
+        "media_play_pause": 0xB3,
+        "f1": 0x70, "f2": 0x71, "f3": 0x72, "f4": 0x73,
+        "f5": 0x74, "f6": 0x75, "f7": 0x76, "f8": 0x77,
+        "f9": 0x78, "f10": 0x79, "f11": 0x7A, "f12": 0x7B,
+    }
+
+    _EXTENDED_VKS: set[int] = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x5B}
+
+    def __init__(self, app_index: Any | None = None, on_action_visual: Any | None = None) -> None:
         init_dpi_awareness()
+        self.app_index = app_index
+        self.on_action_visual = on_action_visual
+        self._pending_rect: tuple[int, int, int, int] | None = None
+
+    def set_next_highlight_rect(self, rect: tuple[int, int, int, int] | None) -> None:
+        self._pending_rect = rect
+
+    def _send_vk(self, vk: int, key_up: bool = False) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _INPUTUNION(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("_pad", ctypes.c_byte * 32)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+        scan = ctypes.windll.user32.MapVirtualKeyW(vk, 0)
+        flags = 0
+        if vk in self._EXTENDED_VKS:
+            flags |= 0x0001  # KEYEVENTF_EXTENDEDKEY
+        if key_up:
+            flags |= 0x0002  # KEYEVENTF_KEYUP
+        inp = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(vk, scan, flags, 0, 0)))
+        ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+    def _launch_app(self, name: str) -> tuple[bool, str]:
+        import os
+
+        raw = name.strip().strip('"').strip("'")
+        try:
+            os.startfile(raw)  # type: ignore[attr-defined]
+            return True, ""
+        except Exception as exc:
+            return False, str(exc)
+
+    def _send_unicode_char(self, ch: str) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wintypes.WORD),
+                ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _INPUTUNION(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("_pad", ctypes.c_byte * 32)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+        code = ord(ch)
+        inp_down = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(0, code, 0x0004, 0, 0)))  # KEYEVENTF_UNICODE
+        inp_up = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(0, code, 0x0004 | 0x0002, 0, 0)))  # + KEYUP
+        arr = (INPUT * 2)(inp_down, inp_up)
+        ctypes.windll.user32.SendInput(2, ctypes.byref(arr), ctypes.sizeof(INPUT))
+
+    def _key_vk(self, name: str) -> int | None:
+        low = name.strip().lower()
+        if low in self._VK_MAP:
+            return self._VK_MAP[low]
+        if len(low) == 1 and ("a" <= low <= "z" or "0" <= low <= "9"):
+            return ord(low.upper())
+        return None
 
     async def execute(self, action: ParsedAction, win_rect: tuple[int, int, int, int]) -> ExecutionResult:
         t0 = time.perf_counter_ns()
@@ -124,13 +247,105 @@ class Win32Executor:
             return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error="Win32Executor requires Windows")
         import ctypes
 
-        if action.kind == "click":
+        user32 = ctypes.windll.user32
+        if action.kind in ("click", "double_click", "right_click"):
             px, py = map_norm_to_screen(action.x, action.y, win_rect)
-            ctypes.windll.user32.SetCursorPos(px, py)
-            ctypes.windll.user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
-            ctypes.windll.user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+            rect = self._pending_rect
+            self._pending_rect = None
+            if self.on_action_visual is not None:
+                try:
+                    self.on_action_visual(action.kind, (px, py), rect, action.label)
+                except Exception:
+                    pass
+            user32.SetCursorPos(px, py)
+            if action.kind == "click":
+                user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+                user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+            elif action.kind == "double_click":
+                for _ in range(2):
+                    user32.mouse_event(0x0002, 0, 0, 0, 0)
+                    user32.mouse_event(0x0004, 0, 0, 0, 0)
+                    await asyncio.sleep(0.03)
+            else:
+                user32.mouse_event(0x0008, 0, 0, 0, 0)  # RIGHTDOWN
+                user32.mouse_event(0x0010, 0, 0, 0, 0)  # RIGHTUP
             return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
-        return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error=f"Action {action.kind} not implemented on Win32")
+
+        if action.kind == "type":
+            for ch in action.text:
+                if ch == "\n":
+                    user32.keybd_event(0x0D, 0, 0, 0)
+                    user32.keybd_event(0x0D, 0, 0x0002, 0)
+                else:
+                    self._send_unicode_char(ch)
+            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
+
+        if action.kind == "key":
+            parts = [p.strip() for p in action.key.split("+") if p.strip()]
+            vks = [self._key_vk(p) for p in parts]
+            if not vks or any(v is None for v in vks):
+                return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error=f"Unknown key: {action.key}")
+            rep = max(1, min(MAX_KEY_REPEAT, int(getattr(action, "repeat", 1) or 1)))
+            held: list[int] = []
+            try:
+                for vk in vks[:-1]:
+                    assert vk is not None
+                    self._send_vk(vk, key_up=False)
+                    held.append(vk)
+                if held:
+                    await asyncio.sleep(0.03)
+                main_vk = vks[-1]
+                assert main_vk is not None
+                for i in range(rep):
+                    self._send_vk(main_vk, key_up=False)
+                    await asyncio.sleep(0.02)
+                    self._send_vk(main_vk, key_up=True)
+                    if rep > 1 and i < rep - 1:
+                        await asyncio.sleep(0.02)
+            finally:
+                for vk in reversed(held):
+                    self._send_vk(vk, key_up=True)
+            if main_vk == 0x5B:  # Win key: let Start Menu open before next action
+                await asyncio.sleep(0.35)
+            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
+
+        if action.kind == "launch":
+            if self.app_index is not None:
+                ok, display_name, err = self.app_index.launch(action.text)
+                if self.on_action_visual is not None and ok:
+                    try:
+                        self.on_action_visual("launch", (0, 0), None, display_name)
+                    except Exception:
+                        pass
+                return ExecutionResult(ok=ok, exec_ms=_ms_since(t0), error=err if not ok else "")
+            ok, err = self._launch_app(action.text)
+            return ExecutionResult(ok=ok, exec_ms=_ms_since(t0), error=err)
+
+        if action.kind == "scroll":
+            if action.x == 0 and action.y == 0:
+                from ctypes import wintypes
+
+                pt = wintypes.POINT()
+                user32.GetCursorPos(ctypes.byref(pt))
+                px, py = int(pt.x), int(pt.y)
+            else:
+                px, py = map_norm_to_screen(action.x, action.y, win_rect)
+                user32.SetCursorPos(px, py)
+            if self.on_action_visual is not None:
+                try:
+                    self.on_action_visual("scroll", (px, py), None, "down" if action.dy > 0 else "up")
+                except Exception:
+                    pass
+            # Win32 MOUSEEVENTF_WHEEL (0x0800): positive=up, negative=down (opposite of browser dy)
+            delta = int(-action.dy)
+            user32.mouse_event(0x0800, 0, 0, delta, 0)
+            return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
+
+        if action.kind == "wait":
+            await asyncio.sleep(min(2.0, action.ms / 1000.0))
+            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
+
+        return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
 
 
 def _ms_since(start_ns: int) -> float:

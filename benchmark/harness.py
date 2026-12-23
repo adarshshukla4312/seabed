@@ -44,7 +44,6 @@ from src.perception import (
 )
 from src.safety_guard import check_click_freshness
 from src.telemetry import JSONLWriter, now_ns, summarize_series
-from src.webrtc_bridge import benchmark_webrtc_loopback
 
 
 def collect_env_metadata(provider_cfg: ProviderConfig, mode: str) -> dict[str, Any]:
@@ -206,6 +205,7 @@ async def run_tradeoff_benchmarks(out_dir: Path, testbed_url: str) -> dict[str, 
         await browser.close()
 
     # 5. Real aiortc WebRTC VP8 loopback latency (N=40)
+    from src.webrtc_bridge import benchmark_webrtc_loopback
     results["webrtc_loopback"] = await benchmark_webrtc_loopback(num_frames=40, width=768, height=768)
 
     # 6. Local Silero VAD + Moonshine v2 CPU latency
@@ -515,7 +515,7 @@ async def run_benchmark(args: argparse.Namespace) -> None:
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Seabed benchmark harness")
     p.add_argument("--mode", choices=["dry-run", "live"], default="dry-run")
-    p.add_argument("--provider", choices=["gemini", "groq", "openrouter", "cloudflare", "mock"], default="gemini")
+    p.add_argument("--provider", choices=["gemini", "groq", "openrouter", "cloudflare", "isoquant", "openai_compat", "mock"], default="gemini")
     p.add_argument("--model", default="")
     p.add_argument("--rungs", default="R0,R1,R2,R3,R4,R5,R6,R7")
     p.add_argument("--scenarios", default="S1,S2,S3,S4,S5,S6")
