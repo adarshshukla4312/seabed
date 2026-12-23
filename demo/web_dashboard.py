@@ -102,7 +102,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="btn-mock" id="r0-green" style="left:310px;top:150px;width:180px;height:66px;background:#16a34a;display:none;">GREEN TARGET</div>
         <input id="r0-input" placeholder="Workspace name..." style="position:absolute;left:70px;top:85px;width:430px;height:44px;background:#020617;border:2px solid #475569;color:#fff;padding:0 12px;border-radius:8px;font-size:15px;display:none;" />
         <div id="r0-idle-box" style="display:none;margin-top:80px;padding:18px;background:#020617;border:1px solid #334155;border-radius:8px;font-family:monospace;font-size:15px;">
-          workspace@scogo:~$ awaiting command<span style="display:inline-block;width:3px;height:18px;background:#ef4444;vertical-align:middle;margin-left:4px;"></span>
+          workspace@seabed:~$ awaiting command<span style="display:inline-block;width:3px;height:18px;background:#ef4444;vertical-align:middle;margin-left:4px;"></span>
           <div style="margin-top:16px;color:#f87171;font-weight:700;" id="r0-idle-count">Naive 2 FPS polling: 0 calls ($0.00/hr)</div>
         </div>
         <div class="modal-ov" id="r0-modal">
@@ -132,7 +132,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <div class="btn-mock" id="r7-green" style="left:310px;top:150px;width:180px;height:66px;background:#16a34a;display:none;">GREEN TARGET</div>
         <input id="r7-input" placeholder="Workspace name..." style="position:absolute;left:70px;top:85px;width:430px;height:44px;background:#020617;border:2px solid #475569;color:#fff;padding:0 12px;border-radius:8px;font-size:15px;display:none;" />
         <div id="r7-idle-box" style="display:none;margin-top:80px;padding:18px;background:#020617;border:1px solid #334155;border-radius:8px;font-family:monospace;font-size:15px;">
-          workspace@scogo:~$ awaiting command<span style="display:inline-block;width:3px;height:18px;background:#38bdf8;vertical-align:middle;margin-left:4px;"></span>
+          workspace@seabed:~$ awaiting command<span style="display:inline-block;width:3px;height:18px;background:#38bdf8;vertical-align:middle;margin-left:4px;"></span>
           <div style="margin-top:16px;color:#4ade80;font-weight:700;" id="r7-idle-count">4-Layer Local Gate: 0 calls ($0.00/hr)</div>
         </div>
         <div class="modal-ov" id="r7-modal">
@@ -253,7 +253,7 @@ function runScene(sc) {
       document.getElementById("r7-prog").style.width = `${Math.min(100, t/r7tot*100)}%`;
       if (t >= r7first) {
         document.getElementById("r7-stage").textContent = "STEP 1: FOCUS INPUT";
-        document.getElementById("r7-input").value = "scogo";
+        document.getElementById("r7-input").value = "seabed";
       }
       if (t >= r7tot) {
         document.getElementById("r7-stage").textContent = "STEP 3: DEPLOY CLICKED";
@@ -261,7 +261,7 @@ function runScene(sc) {
         document.getElementById("r7-banner").innerHTML = `<span>3/3 STREAMED &amp; SUBMITTED</span><span>1st=${r7first}ms, all=${r7tot}ms</span>`;
       }
       if (t >= r0f) {
-        document.getElementById("r0-input").value = "scogo";
+        document.getElementById("r0-input").value = "seabed";
         document.getElementById("r0-stage").textContent = "ALL DONE (AFTER FULL JSON)";
         document.getElementById("r0-banner").className = "status-banner bad";
         document.getElementById("r0-banner").innerHTML = `<span>3/3 DONE (BLOCKED ON JSON)</span><span>${r0f}ms total</span>`;
