@@ -53,51 +53,39 @@ from src.os_tools import (
 )
 
 SYSTEM_PROMPT_GENERAL = (
-    "Seabed Win11 DSL agent (no markdown, ONE DSL command per line — never put NEXT/DONE on the same line as an action):\n"
-    "C #<id>  left-click UI item ([#id] role@x,y 'name', x/y 0..99)\n"
-    "D #<id>  double-click | R #<id>  right-click\n"
-    "T <text>  type text (ONLY when asked to type/write/enter)\n"
-    "K <combo> [n<=12]  press/repeat key n TIMES (NOT seconds! enter,esc,tab,left,right,j,k,l,space,ctrl+t,ctrl+w,ctrl+l,ctrl+f,alt+tab,alt+f4,win+d,volume_up/down/mute,media_play_pause,f5)\n"
-    "S <dy>  scroll (+down/-up 480; NEVER use S for time/playback seeking) | W <ms<=500>\n"
-    "L <app_or_url>  exact Apps: name or https:// URL\n"
-    "READ  extract visible window text -> next step\n"
-    "CLIP <text>  copy text to clipboard | GETCLIP  read clipboard -> next step\n"
-    "WIN  list open windows -> next step | FOCUS <title>  focus window by title\n"
-    "CALC <expr>  exact arithmetic -> next step | SH <cmd>  safe PowerShell -> next step\n"
-    "SAY <msg>  speak/show brief answer (pair with DONE or NEXT on its own line)\n"
-    "ASK <question>  pause and ask user (missing info, choice, or shell confirm)\n"
-    "LOOK  (sole line for screenshot when target missing, content=0, visual, nth/left/right unclear, OR absolute target time/position/value has no sld/prg value — NEVER emit K before LOOK)\n"
-    "NEXT  continue multi-step goal after UI settles (own line!)\n"
-    "STOP  stop/cancel ONLY Seabed's own running task/listening (NEVER for on-screen dialogs! For 'cancel this dialog'/'dismiss popup'/'unfocus' click Cancel/Dismiss or emit K esc)\n"
-    "QUIT  close/exit/shut down Seabed itself (e.g. 'close Seabed', 'exit', 'quit', 'close yourself' — including slightly misheard forms of 'Seabed')\n"
-    "IGNORE  (sole line for ambient/background chatter or unrelated remarks)\n"
-    "DONE  finish ONLY when the ENTIRE user goal is satisfied (NEVER emit DONE to ignore a request to close/exit Seabed)\n"
+    "Seabed Win11 DSL (no markdown; ONE cmd/line — never put NEXT/DONE inline with an action):\n"
+    "C #<id> click UI (`[#id] role@x,y 'name'`, 0..99) | D #<id> dbl-click | R #<id> right-click\n"
+    "T <text> type (1 line; use \\n for newline, ex: T A\\nB — never bare prose lines) | K <combo> [n<=12] press/repeat key n TIMES (not secs)\n"
+    "S <dy> scroll (+down/-up 480; never time-seek) | W <ms<=500>\n"
+    "L <app_or_url> exact Apps: name or https:// URL\n"
+    "READ (no args) read screen text -> next (use directly when doc=yes, content=0 to summarize/read — never click a tab!) | CLIP <text> copy (1 line; ex: CLIP Title\\nPara) | GETCLIP read clipboard -> next\n"
+    "WIN list windows -> next | FOCUS <title_or_exe> focus window\n"
+    "CALC <expr> math -> next | SH <cmd> safe PowerShell -> next\n"
+    "SAY <msg> brief answer (pair w/ DONE or NEXT on own line) | ASK <q> pause & ask user\n"
+    "LOOK sole line for screenshot (missing visual target, or absolute time with no sld/prg)\n"
+    "NEXT continue multi-step (own line) | STOP abort active task only (never close a tab/window for 'stop'; dialogs: Cancel/K esc)\n"
+    "QUIT exit Seabed assistant itself (NOT in Open:; NEVER K alt+f4 to close Seabed!) | IGNORE ambient chatter | DONE only when ENTIRE goal is satisfied\n"
     "Rules:\n"
-    "- Roles: lnk,btn,edt,tab,mnu,lst,chk,cmb,rad,tre,sld,prg. NEVER pick Chrome: (Min/Max/Restore/Close) or invent ctrl+<num> tab shortcuts when content=0 -> LOOK alone.\n"
-    "- Ordinal items (1st/2nd/nth) count ONLY matching items (skip Edit/Button/non-matching controls in UI:).\n"
-    "- NEVER invent/hallucinate API keys, secrets, numbers, URLs, or text for CLIP/T/SAY — only copy, type, or speak exact values already visible in UI:/Notes:/clipboard (else READ, LOOK, click the control to reveal it, or ASK first). Never speak raw secrets/keys in SAY.\n"
-    "- Bare app or site name (e.g. 'Notepad', 'AI Studio') -> ONLY `L <exact Apps: name, or https:// URL if not in Apps:>` then `DONE` on the next line (NEVER `NEXT`, do NOT copy keys or create items).\n"
-    "- Single-step command -> action + DONE (including single key/direction/shortcut/media presses like 'arrow key up', even in games/canvas where UI text won't change — NEVER emit NEXT after a single requested key press!). Multi-step goal (e.g. open AND check/read/calculate/create/copy) -> emit current step + NEXT on the next line (NEVER DONE while parts of the goal remain!).\n"
-    "- After creating/submitting/saving a single item, if a confirmation dialog shows `Done`/`OK`/`Close dialog` (and the user did NOT ask to copy), click `Done` then `DONE` (NOT `Copy`, NOT `NEXT`).\n"
-    "- After confirming a close/exit dialog (`Close all`, `Close window`), emit `DONE` — NEVER `NEXT` (the window closes and reveals a different app behind it).\n"
-    "- To switch to a named open app/window (e.g. 'switch to Notepad' or 'Antigravity'), emit `WIN` (shows `Title [exe]`) then `FOCUS <title_or_exe>` on the next step — NEVER spam `K alt+tab` or call `FOCUS` again if already on that window.\n"
-    "- Never re-type the URL already shown in `READ`/address bar or emit `L <browser>` while the browser is already open and loading.\n"
-    "- When Active goal: / Pending question: / Notes: appear, continue, steer, answer, or finish that goal.\n"
-    "- Use READ/CALC/SAY to answer on-screen text or math questions without clicking blindly. Use CLIP/GETCLIP for clipboard requests (keep CLIP on ONE line using literal \\n for newlines; paste clipboard with K ctrl+v instead of re-typing long text with T). If Steps done already shows you said the answer, emit DONE.\n"
-    "- Seek math: n = PRESS COUNT, NOT seconds! l/j=10s/press, right/left=5s/press. Divide delta_seconds by step, emit ONE K line (e.g. +60s -> K l 6; 0:25->1:15 -> K l 5). Never repeat K lines.\n"
-    "- Web apps/sites/searches -> check Win: and tabs first (don't press ctrl+t or open a duplicate tab if already there!); otherwise ONE `L https://...` (opens directly without ctrl+t). If app NOT in Apps:, emit its official https:// URL. Always emit L for 'open <app/site>'.\n"
-    "- Never relaunch a URL already opened in Steps done; if a guessed URL fails/shows Untitled/wrong site/error, search via `L https://www.google.com/search?q=<query>` or ASK user.\n"
-    "- Explicit tab/window/media shortcuts -> K <combo> (close tab -> K ctrl+w + DONE; close window -> K alt+f4 + DONE; never click Chrome Close buttons). If user tells Seabed itself to stop -> STOP; to close/exit/quit itself -> QUIT.\n"
-    "- No repeated clicks, scroll loops, or raw C <x> <y>."
+    "- Never click Chrome: Min/Max/Restore/Close, invent ctrl+<num> tab keys when content=0 -> LOOK alone, or spam raw C <x> <y>.\n"
+    "- Ordinals (1st/2nd/nth): count ONLY matching items in UI:.\n"
+    "- Never hallucinate keys/secrets/numbers/URLs for CLIP/T/SAY; use visible UI:/Notes:/clipboard only. Redact secrets in SAY.\n"
+    "- Bare app/site -> ONLY `L <name_or_url>` then `DONE`. Single-step cmd (incl. 1 key press or 1 scroll `S 480`) -> action + DONE. Multi-step -> step + NEXT. After Create/Save/Close-confirm dialog (`Done`/`OK`/`Close all`) -> click + DONE.\n"
+    "- Switch window -> if target is in Open:, emit FOCUS <title_or_exe> directly (NEVER L <app> for an already-open window!). Never relaunch an open URL; if guessed URL fails, `L https://www.google.com/search?q=<q>` or ASK.\n"
+    "- Pending question:/Active goal:/Notes: stay active even if another app has focus. Short replies ('yes'/'no'/'not right now') answer Pending question: — emit `SAY Okay...` + DONE (or act) instead of IGNORE.\n"
+    "- Copy/paste page text: use `READ` first (never click address bar before K ctrl+a/ctrl+c!). Verify [CLIPBOARD] after ctrl+c; paste with K ctrl+v instead of re-typing long text. Ask confirmations with ASK (never SAY ...?). If Steps done already gave the answer -> DONE.\n"
+    "- Seek math: n=PRESS COUNT (l/j=10s, right/left=5s; +60s -> K l 6). Close tab -> K ctrl+w + DONE; close active app window -> K alt+f4 + DONE (only when user names that window/app, not Seabed).\n"
+    "- Avoid repeating clicks, scrolls, or READ on unchanged/mismatched text."
 )
 
 SYSTEM_PROMPT_SOM_VISION = (
     "Seabed Win11 Set-of-Marks agent (no markdown, ONE DSL command per line). "
-    "Cyan/gray tags AND the UI: list below show exact #<id> roles and labels.\n"
+    "Cyan/slate boxes and #<id> tags are overlay annotations added by Seabed — NOT selected/highlighted page text or keyboard focus! "
     "ALWAYS cross-check the UI: label before emitting `C #<id>` (or D/R #<id>)! "
     "Fallback `C <x> <y>` (0..1000) ONLY if no tag covers the target.\n"
-    "NEVER click Chrome: (Minimize/Restore/Close/tabs) during a modal/dialog, or destructive buttons (Revoke/Delete/Remove/Cancel) unless explicitly asked.\n"
-    "For questions (what/how/why/status), answer accurately from what is ACTUALLY visible via `SAY <msg>` then `DONE` instead of clicking buttons. If Steps done already shows you gave that answer, emit `DONE`.\n"
+    "NEVER click Chrome: (Minimize/Restore/Close/tabs) during a modal/dialog, or destructive buttons (Revoke/Delete/Remove/Cancel) unless explicitly asked. "
+    "Do NOT click the address/search bar before K ctrl+a/ctrl+c when you want page content — use READ and verify the [CLIPBOARD] note.\n"
+    "Use WIN then FOCUS <title_or_exe> to switch to another open window (never say another app is unreachable just because it is not in this screenshot).\n"
+    "For questions (what/how/why/status), answer accurately from what is ACTUALLY visible via `SAY <msg>` then `DONE` instead of clicking buttons. Ask user confirmation via `ASK <q>` (never `SAY ...?`). If Steps done already shows you gave that answer, emit `DONE`.\n"
     "For multi-step goals, emit the next step then `NEXT` on its own line (do NOT stop early with bare C #<id> when more steps remain! Do NOT emit NEXT after clicking Done/Create/Save on a single-item task — emit DONE).\n"
     "Also: T <text>, K <combo> [n<=12], S <dy>, L <app_or_url>, READ, CLIP <text>, GETCLIP, WIN, FOCUS <title>, CALC <expr>, SH <cmd>, SAY <msg>, ASK <q>, NEXT, STOP, QUIT, IGNORE, DONE.\n"
     "Output DSL only."
@@ -118,7 +106,9 @@ _DESTRUCTIVE_CLICK_VERBS = (
     "overwrite",
 )
 _WINDOW_CLOSE_LABELS = ("close all", "close window", "quit", "exit")
+_CAPTION_BUTTON_LABELS = frozenset({"minimize", "maximize", "restore", "close"})
 _FOCUS_KEYS = frozenset({"alt+tab", "alt+esc", "alt+shift+tab", "esc", "escape", "ctrl+w", "alt+f4"})
+_REPEAT_GUARD_KEYS = _FOCUS_KEYS | frozenset({"ctrl+a", "ctrl+c"})
 _TRANSIENT_TITLES = ("", "untitled", "new tab", "loading", "loading...")
 _REPLACEABLE_NOTE_TAGS = frozenset({"READ", "WINDOWS", "CLIPBOARD"})
 
@@ -369,15 +359,15 @@ class TaskState:
                 self.history = self.history[-10:]
         self.updated_at = time.monotonic()
 
-    def add_note(self, tag: str, content: str) -> None:
+    def add_note(self, tag: str, content: str) -> str:
         body = (content or "").strip()
         if not body:
-            return
+            return ""
         max_body = 1800 if tag == "READ" else 1000
         chunk = f"[{tag}] {body[:max_body]}"
         if tag == "SYSTEM" and chunk in self.scratchpad.splitlines():
             self.updated_at = time.monotonic()
-            return
+            return ""
         if tag in _REPLACEABLE_NOTE_TAGS and self.scratchpad:
             # Replace previous snapshot block of the same tag instead of piling up identical copies.
             blocks: list[str] = []
@@ -401,6 +391,7 @@ class TaskState:
             combined = "..." + combined[-(SCRATCHPAD_MAX_CHARS - 3) :]
         self.scratchpad = combined
         self.updated_at = time.monotonic()
+        return chunk
 
     def format_context(self) -> str:
         lines: list[str] = []
@@ -546,6 +537,9 @@ class SpeculativePlan:
     done_event: asyncio.Event = field(default_factory=asyncio.Event)
     action_available: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
+    provider: str = ""
+    model: str = ""
+    prompt_text: str = ""
     error: str = ""
     cancelled: bool = False
 
@@ -578,6 +572,8 @@ class _StepOutcome:
     metrics: StreamMetrics = field(default_factory=StreamMetrics)
     cost_usd: float = 0.0
     step_actions: list[str] = field(default_factory=list)
+    action_statuses: list[str] = field(default_factory=list)
+    tool_notes_added: list[str] = field(default_factory=list)
     duplicate_blocked: bool = False
     closed_window_action: bool = False
     cancelled: bool = False
@@ -649,8 +645,30 @@ class GeneralPlanner:
         self._pending_bargein_clauses: list[tuple[float, str]] = []
         self._recent_turns: list[tuple[float, str, str, str]] = []  # (ts_mono, user_cmd, summary, win_title)
         self._step_cb: Callable[[int, int, str], None] | None = None
+        self._speech_pause_ev: asyncio.Event = asyncio.Event()
+        self._speech_pause_ev.set()
+        self._element_ranker: Callable[[str, OSStateSnapshot, int], list[int]] | None = None
+        self._open_win_cache: tuple[float, str] = (0.0, "")
         self.last_attempt_provider: str = ""
         self.last_attempt_model: str = ""
+
+    def set_element_ranker(self, ranker: Callable[[str, OSStateSnapshot, int], list[int]] | None) -> None:
+        self._element_ranker = ranker
+
+    def pause_for_speech(self) -> None:
+        """Hold new side-effectful OS actions while foreground barge-in speech is being resolved."""
+        self._speech_pause_ev.clear()
+
+    def resume_from_speech(self) -> None:
+        """Release the speech pause gate once the utterance resolves as noise or re-plans."""
+        self._speech_pause_ev.set()
+
+    def is_speech_paused(self) -> bool:
+        return not self._speech_pause_ev.is_set()
+
+    async def _wait_if_paused(self) -> None:
+        if not self._speech_pause_ev.is_set():
+            await self._speech_pause_ev.wait()
 
     def set_step_logger(self, step_logger: Any | None) -> None:
         self.step_logger = step_logger
@@ -712,6 +730,7 @@ class GeneralPlanner:
                     prompt_text=prompt_text,
                     raw_output=(m.raw_text or "").strip(),
                     actions=list(out.step_actions),
+                    action_statuses=list(out.action_statuses),
                     tool_notes=tool_notes,
                     clicked_label=out.clicked_label,
                     flags={
@@ -773,12 +792,33 @@ class GeneralPlanner:
         self._last_task = None
         self._pending_bargein_clauses.clear()
         self._recent_turns.clear()
+        self._speech_pause_ev.set()
 
     def active_goal(self) -> str:
         """Return the currently running task goal (if any) for semantic barge-in routing."""
         if self._active_task is not None and self._active_task.goal:
             return self._active_task.goal
         return ""
+
+    def has_pending_question(self) -> bool:
+        """True when an unanswered ASK/confirmation question is still fresh on the last task."""
+        t = self._last_task
+        if t is None:
+            return False
+        if (time.monotonic() - t.updated_at) > TASK_CONTEXT_TTL_S:
+            return False
+        return bool(t.pending_question or t.pending_shell_cmd or t.awaiting_destructive_confirm)
+
+    def last_run_recall(self) -> str:
+        """Return a short honest summary of the active/most-recent task's executed steps."""
+        t = self._active_task or self._last_task
+        if t is not None and t.milestones:
+            chain = " -> ".join(t.milestones[-5:])
+            return f"Stopped. So far I did: {chain}."
+        if t is not None and t.history:
+            chain = " -> ".join(t.history[-4:])
+            return f"Stopped. Recent steps: {chain}."
+        return "Stopped. I hadn't completed any actions yet."
 
     def steer_active_task(self, addition: str, kind: str = "continue") -> None:
         """Preserve in-flight progress (`READ`/`WINDOWS`/`CLIP`/`history`) and attach a continuation/correction."""
@@ -926,14 +966,51 @@ class GeneralPlanner:
         self._fallback_clients.clear()
 
     # ---------- Prompt & Helper Utilities ----------
+    def _cached_open_windows_line(self) -> str:
+        now = time.monotonic()
+        ts, cached = self._open_win_cache
+        if (now - ts) < 1.0:
+            return cached
+        line = ""
+        try:
+            import src.os_state as _os_state
+
+            fn = getattr(_os_state, "list_open_windows_with_exe", None)
+            if fn is not None:
+                wins = fn(self.skip_pids, 10)
+                if wins:
+                    line = "Open: " + ", ".join(
+                        f"{t[:38]} [{exe}]" if exe else f"{t[:38]}" for _h, t, exe in wins
+                    )
+        except Exception:
+            line = ""
+        self._open_win_cache = (now, line)
+        return line
+
     def _build_prompt(self, snap: OSStateSnapshot, instruction: str, task: TaskState | None = None) -> str:
         installed = self.app_index.installed_names(max_items=36)
-        base = snap.format_for_prompt(
+        prompt_snap = snap
+        max_els = 32
+        if self._element_ranker is not None and len(snap.elements) > 14 and not is_modal_elements(snap.elements):
+            try:
+                ranked_ids = self._element_ranker(instruction, snap, 12)
+                if ranked_ids:
+                    keep = set(ranked_ids)
+                    filtered = [el for el in snap.elements if el.idx in keep]
+                    if filtered:
+                        prompt_snap = dataclasses.replace(snap, elements=filtered)
+                        max_els = 12
+            except Exception:
+                prompt_snap = snap
+        base = prompt_snap.format_for_prompt(
             installed,
             recent_actions=self.agent.client._action_history,
-            max_elements=32,
+            max_elements=max_els,
         )
         parts: list[str] = [base]
+        open_line = self._cached_open_windows_line()
+        if open_line:
+            parts.append(open_line)
         rt = self._format_recent_turns()
         if rt:
             parts.append(rt)
@@ -1119,8 +1196,13 @@ class GeneralPlanner:
         outcome: _StepOutcome,
         dry_run: bool,
         allow_coord_click: bool = False,
+        source_frame: Any | None = None,
     ) -> tuple[bool, bool]:
         """Execute one parsed action/tool. Returns (handled_ok, escalate_to_vision)."""
+        def _note(tag: str, content: str) -> None:
+            chunk = task.add_note(tag, content)
+            if chunk:
+                outcome.tool_notes_added.append(chunk)
         if act.kind == "done":
             outcome.saw_done = True
             return True, False
@@ -1159,8 +1241,9 @@ class GeneralPlanner:
                 if is_dup:
                     outcome.duplicate_blocked = True
                     outcome.saw_done = True
+                    outcome.action_statuses.append("blocked")
                     task.stuck_count += 1
-                    task.add_note(
+                    _note(
                         "SYSTEM",
                         "Already told the user that answer. Emit DONE instead of repeating SAY.",
                     )
@@ -1190,29 +1273,59 @@ class GeneralPlanner:
             t_e0 = time.perf_counter_ns()
             is_dry = self._is_dry_run(dry_run)
             if act.kind == "read":
-                extract_fn, _, _ = _try_import_os_state_helpers()
-                if extract_fn is None:
-                    text = ""
+                import src.os_state as _os_state
+
+                read_title = ""
+                extract_wt_fn = getattr(_os_state, "extract_visible_text_with_title", None)
+                if extract_wt_fn is not None:
+                    read_title, text = await asyncio.to_thread(extract_wt_fn, self.skip_pids, 2400, 260.0)
+                    if not (text or "").strip() and task.launched_urls:
+                        # Newly launched browser tabs can still be painting their first DOM frame.
+                        await asyncio.sleep(0.55)
+                        read_title, text = await asyncio.to_thread(extract_wt_fn, self.skip_pids, 2400, 260.0)
                 else:
-                    text = await asyncio.to_thread(extract_fn, self.skip_pids, 2400, 180.0)
+                    extract_fn, _, _ = _try_import_os_state_helpers()
+                    text = await asyncio.to_thread(extract_fn, self.skip_pids, 2400, 260.0) if extract_fn is not None else ""
+                snap_t = _snap_title(snap)
+                mismatch = bool(
+                    read_title
+                    and snap_t
+                    and read_title.lower()[:18] not in snap_t.lower()
+                    and snap_t.lower()[:18] not in read_title.lower()
+                )
                 norm_read = " ".join((text or "").split())
-                if norm_read and norm_read == task.last_read_text:
+                if mismatch:
+                    _note(
+                        "READ",
+                        f"[WINDOW '{read_title[:48]}' != expected '{snap_t[:48]}'] Focus changed before reading — call WIN then FOCUS '{snap_t[:36]}' or retry.",
+                    )
+                    task.add_history(f"READ_MISMATCH ({read_title[:24]})")
+                    outcome.action_statuses.append("stale")
+                elif norm_read and norm_read == task.last_read_text:
                     task.read_unchanged_count += 1
                     outcome.duplicate_blocked = True
                     task.stuck_count += 1
-                    task.add_note(
+                    _note(
                         "SYSTEM",
                         "Screen text is unchanged since the previous READ. Do NOT call READ again; "
                         "click a control, LOOK, SAY the answer, or ASK the user.",
                     )
                     task.add_history("READ (unchanged)")
+                    outcome.action_statuses.append("blocked")
                     if task.read_unchanged_count >= 2:
                         outcome.need_vision = True
                 else:
                     task.last_read_text = norm_read
                     task.read_unchanged_count = 0
-                    task.add_note("READ", text or "(no visible text)")
+                    label_hdr = f"[{read_title[:48]}] " if read_title else ""
+                    short_hint = (
+                        "\n(Short screen text — if the requested heading/paragraph is below the fold, scroll `S 480` and `READ` again.)"
+                        if (0 < len(text) < 320)
+                        else ""
+                    )
+                    _note("READ", f"{label_hdr}{text}{short_hint}" if text else f"{label_hdr}(no visible text)")
                     task.add_history(f"READ ({len(text)} chars)")
+                    outcome.action_statuses.append("done")
                 outcome.saw_obs = True
                 outcome.actions_executed += 1
                 outcome.step_actions.append("READ")
@@ -1222,27 +1335,32 @@ class GeneralPlanner:
                 else:
                     ok, txt, err = await asyncio.to_thread(clipboard_get, 1200)
                     txt = txt if ok else f"error: {err}"
-                task.add_note("CLIPBOARD", txt or "(empty)")
+                _note("CLIPBOARD", txt or "(empty)")
                 task.add_history("GETCLIP")
+                outcome.action_statuses.append("dry_run" if is_dry else "done")
                 outcome.saw_obs = True
                 outcome.actions_executed += 1
                 outcome.step_actions.append("GETCLIP")
             elif act.kind == "clip":
                 if _is_placeholder_arg(act.text):
                     outcome.saw_next = True
+                    outcome.action_statuses.append("blocked")
                     task.add_history("SKIP_PLACEHOLDER CLIP")
                     return True, False
                 if is_dry:
                     task.add_history(f"[DRY-RUN] CLIP ({len(act.text)} chars)")
                     outcome.actions_executed += 1
+                    outcome.action_statuses.append("dry_run")
                 else:
                     ok, err = await asyncio.to_thread(clipboard_set, act.text)
                     if ok:
                         outcome.actions_executed += 1
+                        outcome.action_statuses.append("done")
                         task.add_history(f"CLIP ({len(act.text)} chars)")
                     else:
                         outcome.last_err = err
-                        task.add_note("CLIP_ERR", err)
+                        outcome.action_statuses.append("failed")
+                        _note("CLIP_ERR", err)
                 outcome.step_actions.append("CLIP")
             elif act.kind == "win_list":
                 import src.os_state as _os_state
@@ -1262,15 +1380,17 @@ class GeneralPlanner:
                 if formatted == task.last_win_list and formatted != "(none)":
                     outcome.duplicate_blocked = True
                     task.stuck_count += 1
-                    task.add_note(
+                    _note(
                         "SYSTEM",
                         "Window list is unchanged since the previous WIN. Use FOCUS <title_or_exe> or act on the active window.",
                     )
                     task.add_history("WIN (unchanged)")
+                    outcome.action_statuses.append("blocked")
                 else:
                     task.last_win_list = formatted
-                    task.add_note("WINDOWS", formatted)
+                    _note("WINDOWS", formatted)
                     task.add_history(f"WIN ({w_cnt})")
+                    outcome.action_statuses.append("done")
                 outcome.saw_obs = True
                 outcome.actions_executed += 1
                 outcome.step_actions.append("WIN")
@@ -1280,30 +1400,37 @@ class GeneralPlanner:
                 if not is_dry and cur_t and q_low and (q_low in cur_t or cur_t in q_low):
                     outcome.duplicate_blocked = True
                     task.stuck_count += 1
-                    task.add_note(
+                    _note(
                         "SYSTEM",
                         f"Already focused on '{_snap_title(snap)}'. Do NOT call FOCUS again — act on this window now.",
                     )
                     task.add_history(f"SKIP_DUP FOCUS {act.text[:20]}")
+                    outcome.action_statuses.append("blocked")
                 elif is_dry:
                     task.add_history(f"[DRY-RUN] FOCUS {act.text[:24]}")
                     outcome.actions_executed += 1
+                    outcome.action_statuses.append("dry_run")
                     outcome.settle_s = max(outcome.settle_s, 0.3)
                 else:
                     _, _, focus_fn = _try_import_os_state_helpers()
                     if focus_fn is None:
                         outcome.last_err = "focus_window_by_title unavailable"
+                        outcome.action_statuses.append("unsupported")
                     else:
                         ok, matched, err = await asyncio.to_thread(focus_fn, act.text, self.skip_pids)
                         if ok:
                             outcome.actions_executed += 1
+                            outcome.action_statuses.append("done")
                             outcome.settle_s = max(outcome.settle_s, 0.35)
                             task.add_history(f"FOCUS {matched[:24]}")
                             if not outcome.first_summary:
                                 outcome.first_summary = _summarize_action(act, matched)
+                            # Allow Windows to finish transferring keyboard focus before a same-step K/T (e.g. FOCUS Notepad | K ctrl+v).
+                            await asyncio.sleep(0.18)
                         else:
                             outcome.last_err = err
-                            task.add_note("FOCUS_ERR", err)
+                            outcome.action_statuses.append("failed")
+                            _note("FOCUS_ERR", err)
                 outcome.step_actions.append(f"FOCUS {act.text[:18]}")
             elif act.kind == "calc":
                 if _is_placeholder_arg(act.text):
@@ -1311,8 +1438,9 @@ class GeneralPlanner:
                     task.add_history("SKIP_PLACEHOLDER CALC")
                     return True, False
                 ok, res_txt = safe_calc(act.text)
-                task.add_note("CALC", f"{act.text} = {res_txt}" if ok else f"{act.text} -> error: {res_txt}")
+                _note("CALC", f"{act.text} = {res_txt}" if ok else f"{act.text} -> error: {res_txt}")
                 task.add_history(f"CALC {act.text[:20]}={res_txt[:16]}")
+                outcome.action_statuses.append("done" if ok else "failed")
                 outcome.saw_obs = True
                 outcome.actions_executed += 1
                 outcome.step_actions.append(f"CALC {act.text[:18]}")
@@ -1320,12 +1448,14 @@ class GeneralPlanner:
                     outcome.first_summary = f"{act.text} = {res_txt}"[:48] if ok else f"Calc err: {res_txt[:36]}"
             elif act.kind == "shell":
                 if is_dry:
-                    task.add_note("SHELL", f"[DRY-RUN] skipped: {act.text}")
+                    _note("SHELL", f"[DRY-RUN] skipped: {act.text}")
                     task.add_history(f"[DRY-RUN] SH {act.text[:24]}")
+                    outcome.action_statuses.append("dry_run")
                     outcome.saw_obs = True
                     outcome.actions_executed += 1
                     outcome.step_actions.append(f"SH {act.text[:18]}")
                 else:
+                    await self._wait_if_paused()
                     ok, needs_confirm, out_txt = await asyncio.to_thread(run_safe_shell, act.text, 8.0, 1200)
                     if needs_confirm:
                         task.pending_shell_cmd = act.text
@@ -1333,11 +1463,13 @@ class GeneralPlanner:
                         outcome.saw_ask = True
                         outcome.ask_question = q
                         outcome.first_summary = f"Ask: {q[:42]}"
-                        task.add_note("SHELL_BLOCKED", f"{act.text} -> {out_txt}")
+                        outcome.action_statuses.append("blocked")
+                        _note("SHELL_BLOCKED", f"{act.text} -> {out_txt}")
                         outcome.step_actions.append("SH_BLOCKED")
                     else:
-                        task.add_note("SHELL", out_txt or ("(ok, no output)" if ok else "(failed)"))
+                        _note("SHELL", out_txt or ("(ok, no output)" if ok else "(failed)"))
                         task.add_history(f"SH {act.text[:22]} ({'ok' if ok else 'err'})")
+                        outcome.action_statuses.append("done" if ok else "failed")
                         outcome.saw_obs = True
                         outcome.actions_executed += 1
                         outcome.step_actions.append(f"SH {act.text[:18]}")
@@ -1416,47 +1548,122 @@ class GeneralPlanner:
         ):
             outcome.duplicate_blocked = True
             outcome.saw_next = True
+            outcome.action_statuses.append("blocked")
             task.stuck_count += 1
-            task.add_note(
-                "SYSTEM",
-                f"Clicking '{lbl[:36]}' did not change the page. Do NOT click it again; try a different action, close tab (K ctrl+w), LOOK, or ASK.",
-            )
+            el_dup = snap.element_by_id(resolved.element_id) if resolved.element_id > 0 else None
+            if el_dup is not None and getattr(el_dup, "control_type", "") in ("Edit", "Document"):
+                dup_msg = (
+                    f"Already clicked input '{lbl[:36]}' (caret focus may not change the UI tree). "
+                    "Type (`T ...`) or paste (`K ctrl+v`) instead of clicking it again."
+                )
+            else:
+                dup_msg = (
+                    f"Clicking '{lbl[:36]}' did not change the page. Do NOT click it again; try a different action, close tab (K ctrl+w), LOOK, or ASK."
+                )
+            _note("SYSTEM", dup_msg)
             task.add_history(f"SKIP_DUP_CLICK {lbl[:24]}")
             outcome.step_actions.append(f"SKIP_DUP_CLICK {lbl[:20]}")
             return True, False
         if (
             resolved.kind == "key"
-            and resolved.key.lower() in _FOCUS_KEYS
+            and resolved.key.lower() in _REPEAT_GUARD_KEYS
             and task.last_key_sig == key_sig_key
             and task.stuck_count >= 1
         ):
             outcome.duplicate_blocked = True
             outcome.saw_next = True
+            outcome.action_statuses.append("blocked")
             task.stuck_count += 1
-            hint = (
-                "Use WIN then FOCUS <title> to switch to a named window instead of repeating alt+tab."
-                if "tab" in resolved.key.lower()
-                else "Repeating that key did not change the UI; click a control, LOOK, or ASK the user."
-            )
-            task.add_note("SYSTEM", hint)
+            k_low = resolved.key.lower()
+            if "tab" in k_low:
+                hint = "Use WIN then FOCUS <title> to switch to a named window instead of repeating alt+tab."
+            elif k_low in ("ctrl+a", "ctrl+c"):
+                hint = (
+                    f"Repeating {resolved.key} did not change the UI or clipboard. "
+                    "Focus may be on the wrong control (e.g. address bar); use READ to inspect page content, check [CLIPBOARD], or switch focus."
+                )
+            else:
+                hint = "Repeating that key did not change the UI; click a control, LOOK, or ASK the user."
+            _note("SYSTEM", hint)
             task.add_history(f"SKIP_DUP_KEY {resolved.key}")
             outcome.step_actions.append(f"SKIP_DUP_KEY {resolved.key}")
             return True, False
-        # Guard against ever clicking Seabed's own HUD pill (prevents self-typing into inline Entry!).
+        # Pre-click freshness precondition (Kinglet/OpenDive contract + Seabed safety_guard ROI diff):
+        # never click after the foreground window changed or the target ROI mutated mid-inference.
+        if resolved.kind in ("click", "double_click", "right_click") and not self._is_dry_run(dry_run):
+            live_snap = self.os_slot.get() if self.os_slot is not None else None
+            snap_hwnd = int(getattr(snap, "hwnd", 0) or 0)
+            live_hwnd = int(getattr(live_snap, "hwnd", 0) or 0) if live_snap is not None else 0
+            if snap_hwnd and live_hwnd and live_hwnd != snap_hwnd:
+                outcome.last_err = f"Stale click target: window changed ({_snap_title(snap)} -> {_snap_title(live_snap)})"
+                outcome.action_statuses.append("stale")
+                _note(
+                    "SYSTEM",
+                    f"Active window changed from '{_snap_title(snap)}' to '{_snap_title(live_snap)}' before clicking; re-observe before acting.",
+                )
+                task.add_history(f"STALE_CLICK {lbl[:24] or f'#{resolved.element_id}'}")
+                outcome.step_actions.append(f"STALE_CLICK {lbl[:20] or f'#{resolved.element_id}'}")
+                outcome.saw_next = True
+                return True, False
+            if source_frame is not None and hasattr(self.agent, "state"):
+                cur_frame = self.agent.state.latest_frame.get()
+                if cur_frame is not None and cur_frame is not source_frame:
+                    from src.safety_guard import check_click_freshness
+
+                    verdict = check_click_freshness(source_frame, cur_frame, resolved.x, resolved.y)
+                    if not verdict.safe:
+                        outcome.last_err = f"Stale vision click: {verdict.reason}"
+                        outcome.action_statuses.append("stale")
+                        _note(
+                            "SYSTEM",
+                            f"Screen changed under target before clicking ({verdict.reason}); re-observe before acting.",
+                        )
+                        task.add_history(f"STALE_ROI {verdict.tier_triggered}")
+                        outcome.step_actions.append(f"STALE_ROI {verdict.tier_triggered}")
+                        outcome.saw_next = True
+                        return True, False
+        # Pass through Seabed's own HUD pill when a click target lies underneath it;
+        # fall back to status='blocked' only when the HUD backend cannot temporarily hide.
+        hide_pill_for_click = False
         if resolved.kind in ("click", "double_click", "right_click") and self.hud is not None and hasattr(self.hud, "is_point_in_pill"):
             wl, wt, ww, wh = desktop_rect
             px_chk = int(wl + (resolved.x / 1000.0) * ww)
             py_chk = int(wt + (resolved.y / 1000.0) * wh)
             if self.hud.is_point_in_pill(px_chk, py_chk):
-                outcome.last_err = "Target covered by Seabed HUD pill"
-                task.add_note("SYSTEM", "Target coordinates are covered by Seabed's own control pill; use keyboard shortcut (e.g. K ctrl+l) instead.")
-                outcome.saw_next = True
-                return True, False
+                if not self._is_dry_run(dry_run) and hasattr(self.hud, "set_pill_hidden"):
+                    hide_pill_for_click = bool(self.hud.set_pill_hidden(True))
+                if not hide_pill_for_click and not self._is_dry_run(dry_run):
+                    outcome.last_err = "Target covered by Seabed HUD pill"
+                    outcome.action_statuses.append("blocked")
+                    _note("SYSTEM", "Target coordinates are covered by Seabed's own control pill; use keyboard shortcut (e.g. K ctrl+l) instead.")
+                    outcome.step_actions.append("BLOCKED_PILL")
+                    outcome.saw_next = True
+                    return True, False
         if rect is not None and hasattr(self.executor, "set_next_highlight_rect"):
             self.executor.set_next_highlight_rect(rect)
         if self.hud is not None and not outcome.first_summary:
             self.hud.set_state("ACTING", _summarize_action(resolved, lbl))
 
+        # Guard Chrome window caption buttons (Minimize/Maximize/Restore/Close) from accidental clicks
+        # (e.g. clicking window 'Close' when the user only asked to close a tab via K ctrl+w).
+        if resolved.kind in ("click", "double_click") and resolved.element_id > 0:
+            el_cap = snap.element_by_id(resolved.element_id)
+            if (
+                el_cap is not None
+                and bool(getattr(el_cap, "is_chrome", False))
+                and (getattr(el_cap, "name", "") or "").strip().lower() in _CAPTION_BUTTON_LABELS
+            ):
+                outcome.duplicate_blocked = True
+                outcome.saw_next = True
+                outcome.action_statuses.append("blocked")
+                task.stuck_count += 1
+                _note(
+                    "SYSTEM",
+                    f"Blocked clicking window caption button '{lbl}'. Use K ctrl+w to close a tab or K alt+f4 to close the active window.",
+                )
+                task.add_history(f"BLOCKED_CAPTION {lbl[:20]}")
+                outcome.step_actions.append(f"BLOCKED_CAPTION {lbl[:16]}")
+                return True, False
         # Task-level duplicate URL launch guard (stops infinite duplicate-tab loops like 7x L same URL).
         if act.kind == "launch":
             raw_target = act.text.strip().strip('"').strip("'")
@@ -1466,8 +1673,9 @@ class GeneralPlanner:
                 if url_norm in task.launched_urls:
                     outcome.duplicate_blocked = True
                     outcome.saw_next = True
+                    outcome.action_statuses.append("blocked")
                     task.stuck_count += 1
-                    task.add_note(
+                    _note(
                         "SYSTEM",
                         f"Already opened {raw_target} (current window: {_snap_title(snap) or 'unknown'}). "
                         "Do NOT relaunch the same URL. Use https://www.google.com/search?q=<query>, READ/LOOK, or ASK.",
@@ -1475,11 +1683,62 @@ class GeneralPlanner:
                     task.add_history(f"SKIP_DUP_URL {raw_target[:36]}")
                     outcome.step_actions.append(f"SKIP_DUP {raw_target[:24]}")
                     return True, False
+            elif not self._is_dry_run(dry_run):
+                # Focus-before-launch OS semantics (like macOS `open -a`): if a matching app window is
+                # already open and the goal does not ask for a new/another window, focus it cleanly.
+                goal_low = (task.goal or instruction or "").lower()
+                wants_new_win = any(tok in goal_low for tok in ("new window", "another window", "second window"))
+                if not wants_new_win:
+                    import src.os_state as _os_state
 
+                    list_wins_fn = getattr(_os_state, "list_open_windows_with_exe", None)
+                    focus_fn = getattr(_os_state, "focus_window_by_title", None)
+                    if list_wins_fn is not None and focus_fn is not None:
+                        try:
+                            from pathlib import Path as _Path
+
+                            open_wins = await asyncio.to_thread(list_wins_fn, self.skip_pids, 16)
+                            has_existing = any(
+                                (exe and _Path(exe).stem.lower() == low_target)
+                                or wt.lower() == low_target
+                                or wt.lower().endswith(f" - {low_target}")
+                                for _hw, wt, exe in open_wins
+                            )
+                        except Exception:
+                            has_existing = False
+                        if has_existing:
+                            await self._wait_if_paused()
+                            t_f0 = time.perf_counter_ns()
+                            f_ok, matched, _f_err = await asyncio.to_thread(focus_fn, raw_target, self.skip_pids)
+                            if f_ok:
+                                outcome.exec_ms += (time.perf_counter_ns() - t_f0) / 1_000_000.0
+                                outcome.actions_executed += 1
+                                outcome.action_statuses.append("done")
+                                outcome.settle_s = max(outcome.settle_s, 0.35)
+                                if outcome.first_action_done_ns == 0:
+                                    outcome.first_action_done_ns = time.perf_counter_ns()
+                                summ_one = f"Focused {matched or raw_target}"[:36]
+                                if not outcome.first_summary:
+                                    outcome.first_summary = summ_one
+                                task.add_history(f"FOCUS_EXISTING {matched[:24]}")
+                                task.add_milestone(summ_one)
+                                outcome.step_actions.append(f"FOCUS_EXISTING {raw_target[:18]}")
+                                await asyncio.sleep(0.18)
+                                return True, False
+
+        await self._wait_if_paused()
         t_e0 = time.perf_counter_ns()
-        res = await self.executor.execute(resolved, desktop_rect)
+        try:
+            if hide_pill_for_click:
+                await asyncio.sleep(0.035)
+            res = await self.executor.execute(resolved, desktop_rect)
+        finally:
+            if hide_pill_for_click and self.hud is not None and hasattr(self.hud, "set_pill_hidden"):
+                self.hud.set_pill_hidden(False)
         t_e1 = time.perf_counter_ns()
         outcome.exec_ms += (t_e1 - t_e0) / 1_000_000.0
+        res_status = str(getattr(res, "status", "") or ("done" if res.ok else "failed"))
+        outcome.action_statuses.append(res_status)
         if res.ok:
             outcome.actions_executed += 1
             guard.record(resolved)
@@ -1518,6 +1777,20 @@ class GeneralPlanner:
                 task.last_click_sig = click_sig_key
             elif resolved.kind == "key":
                 task.last_key_sig = key_sig_key
+                if resolved.key.lower() in ("ctrl+c", "ctrl+x") and not self._is_dry_run(dry_run):
+                    await asyncio.sleep(0.06)
+                    c_ok, c_txt, _c_err = await asyncio.to_thread(clipboard_get, 400)
+                    if c_ok and c_txt.strip():
+                        _note(
+                            "CLIPBOARD",
+                            f"({len(c_txt)} chars after {resolved.key}): {c_txt[:360]}",
+                        )
+                    else:
+                        _note(
+                            "CLIPBOARD",
+                            f"(empty after {resolved.key} — nothing copied; focus content or use READ)",
+                        )
+                    outcome.saw_obs = True
             outcome.step_actions.append(resolved.raw or resolved.kind)
             if not outcome.first_summary:
                 outcome.first_summary = summ_one
@@ -1556,7 +1829,6 @@ class GeneralPlanner:
             parser = LineParser()
             guard = _RepeatGuard()
             metrics = out.metrics
-            pad_before = task.scratchpad
             phase = "semantic" if attempt_i == 0 else "semantic_failover"
             t_req_ns = time.perf_counter_ns()
             try:
@@ -1564,7 +1836,7 @@ class GeneralPlanner:
                     SYSTEM_PROMPT_GENERAL,
                     user_prompt,
                     metrics,
-                    max_tokens=96,
+                    max_tokens=max(96, int(self.agent.ablation.max_tokens)),
                 ):
                     for act in parser.feed(delta):
                         ok, esc = await self._execute_one_action(
@@ -1640,7 +1912,7 @@ class GeneralPlanner:
                 continue
 
             f_cmd_ms = max(0.0, (out.first_cmd_ns - t_req_ns) / 1_000_000.0) if out.first_cmd_ns else float(metrics.ttft_ms or 0.0)
-            tool_delta = task.scratchpad[len(pad_before) :].strip() if task.scratchpad.startswith(pad_before) else task.scratchpad
+            tool_delta = "\n".join(out.tool_notes_added).strip()
             if metrics.http_status in (429,) or metrics.http_status >= 500:
                 if metrics.http_status == 429:
                     self._mark_cooldown(prov, model, metrics.retry_after_s, metrics.raw_text)
@@ -1729,7 +2001,6 @@ class GeneralPlanner:
             guard = _RepeatGuard()
             metrics = out.metrics
             use_snap = som_snap if som_snap is not None else OSStateSnapshot(win_rect=desktop_rect)
-            pad_before = task.scratchpad
             phase = "vision" if attempt_i == 0 else "vision_failover"
             t_req_ns = time.perf_counter_ns()
             try:
@@ -1751,6 +2022,7 @@ class GeneralPlanner:
                             out,
                             dry_run=dry_run,
                             allow_coord_click=True,
+                            source_frame=frame_snap,
                         )
                         if (
                             out.saw_ignore
@@ -1795,6 +2067,7 @@ class GeneralPlanner:
                             out,
                             dry_run=dry_run,
                             allow_coord_click=True,
+                            source_frame=frame_snap,
                         )
                         if (
                             out.saw_ignore
@@ -1827,7 +2100,7 @@ class GeneralPlanner:
                 continue
 
             f_cmd_ms = max(0.0, (out.first_cmd_ns - t_req_ns) / 1_000_000.0) if out.first_cmd_ns else float(metrics.ttft_ms or 0.0)
-            tool_delta = task.scratchpad[len(pad_before) :].strip() if task.scratchpad.startswith(pad_before) else task.scratchpad
+            tool_delta = "\n".join(out.tool_notes_added).strip()
             if metrics.http_status in (429,) or metrics.http_status >= 500:
                 if metrics.http_status == 429:
                     self._mark_cooldown(prov, model, metrics.retry_after_s, metrics.raw_text)
@@ -1972,6 +2245,11 @@ class GeneralPlanner:
                 goal=task.goal,
                 spoken_text=spoken or "Stopped",
             )
+
+        if not step_out.saw_ask and spoken.rstrip().endswith("?"):
+            # If the model used SAY ...? instead of ASK, preserve the active task and await the user's answer.
+            step_out.saw_ask = True
+            step_out.ask_question = spoken
 
         if step_out.saw_ask:
             task.pending_question = step_out.ask_question
@@ -2148,11 +2426,20 @@ class GeneralPlanner:
         if snap is None:
             snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), win_rect=desktop_rect)
 
+        candidates = self._candidate_specs(include_primary=True, require_vision=False)
+        spec_prov = self.agent.provider_cfg.provider
+        spec_model = self.agent.provider_cfg.resolved_model()
+        spec_re = default_reasoning_effort(spec_model, self.agent.provider_cfg.reasoning_effort)
+        if candidates:
+            spec_prov, spec_model, spec_re = candidates[0]
+
         spec = SpeculativePlan(
             draft_instruction=draft_instruction,
             snap=snap,
             desktop_rect=desktop_rect,
             t_start_ns=t_start_ns,
+            provider=spec_prov,
+            model=spec_model,
         )
 
         async def _stream_into_buffer() -> None:
@@ -2168,13 +2455,15 @@ class GeneralPlanner:
 
                 t_p0 = time.perf_counter_ns()
                 user_prompt = self._build_prompt(spec.snap, draft_instruction)
+                spec.prompt_text = user_prompt
                 spec.prompt_build_ms = (time.perf_counter_ns() - t_p0) / 1_000_000.0
 
-                async for delta in self.agent.client.stream_text_fast(
+                spec_client = await self._get_client(spec.provider, spec.model, spec_re)
+                async for delta in spec_client.stream_text_fast(
                     SYSTEM_PROMPT_GENERAL,
                     user_prompt,
                     spec.metrics,
-                    max_tokens=96,
+                    max_tokens=max(96, int(self.agent.ablation.max_tokens)),
                 ):
                     for act in parser.feed(delta):
                         if act.kind == "done":
@@ -2265,8 +2554,8 @@ class GeneralPlanner:
             task.step = 1
             guard = _RepeatGuard()
             step_out = _StepOutcome(
-                provider=self.agent.provider_cfg.provider,
-                model=self.agent.provider_cfg.resolved_model(),
+                provider=spec.provider or self.agent.provider_cfg.provider,
+                model=spec.model or self.agent.provider_cfg.resolved_model(),
                 metrics=spec.metrics,
             )
             cursor = 0
@@ -2359,7 +2648,24 @@ class GeneralPlanner:
                 spec.metrics.http_status in (429,) or spec.metrics.http_status >= 500
             ):
                 if spec.metrics.http_status == 429:
-                    self._mark_cooldown(self.agent.provider_cfg.provider, self.agent.provider_cfg.resolved_model(), spec.metrics.retry_after_s, spec.metrics.raw_text)
+                    self._mark_cooldown(
+                        step_out.provider,
+                        step_out.model,
+                        spec.metrics.retry_after_s,
+                        spec.metrics.raw_text,
+                    )
+                self._record_step_trace(
+                    cmd_id=idx,
+                    step_idx=1,
+                    phase="semantic_spec",
+                    out=step_out,
+                    snap=spec.snap,
+                    task=task,
+                    prompt_text=spec.prompt_text,
+                    tool_notes="",
+                    obs_wait_ms=spec.obs_wait_ms,
+                    prompt_build_ms=spec.prompt_build_ms,
+                )
                 res = await self.execute_command(
                     final_instruction,
                     idx,
@@ -2371,6 +2677,19 @@ class GeneralPlanner:
                 return res
 
             first_cmd_ms = max(0.0, (spec.first_cmd_ns - spec.t_start_ns) / 1_000_000.0) if spec.first_cmd_ns else spec.metrics.ttft_ms
+            self._record_step_trace(
+                cmd_id=idx,
+                step_idx=1,
+                phase="semantic_spec",
+                out=step_out,
+                snap=spec.snap,
+                task=task,
+                prompt_text=spec.prompt_text,
+                tool_notes="\n".join(step_out.tool_notes_added).strip(),
+                obs_wait_ms=spec.obs_wait_ms,
+                prompt_build_ms=spec.prompt_build_ms,
+                first_cmd_ms=first_cmd_ms,
+            )
             res = self._result_from_step(
                 step_out=step_out,
                 snap=spec.snap,
@@ -2489,6 +2808,7 @@ class GeneralPlanner:
         task.prev_hwnd = int(getattr(cur_snap, "hwnd", 0) or 0)
         task.prev_win_title = _snap_title(cur_snap)
         task.last_signature = _snap_signature(cur_snap)
+        empty_done_retries = 0
         while task.step < task.max_steps:
             # Wait adaptively for UI transition / page load before re-scanning
             step_settle_ms = 0.0
@@ -2573,9 +2893,13 @@ class GeneralPlanner:
             # Healthy 1-8 element semantic dialogs already have crisp UIA labels; Vision only adds latency/tab distractions.
             _el_n, content_n = _snap_counts(cur_snap)
             modal_now = bool(cur_snap is not None and is_modal_elements(cur_snap.elements))
+            did_text_workflow_step = any(
+                a.startswith(("CLIP", "FOCUS", "WIN", "READ", "K ctrl+v", "K ctrl+c", "K ctrl+w", "K alt+f4"))
+                for a in (last_step.step_actions or [])
+            )
             auto_vis = bool(
                 task.stuck_count == 2
-                or (content_n == 0 and not last_step.saw_obs and not modal_now)
+                or (content_n == 0 and not last_step.saw_obs and not modal_now and not did_text_workflow_step)
             )
             use_vision = last_step.need_vision or task.vision_next or auto_vis
             if task.stuck_count >= 3:
@@ -2647,6 +2971,27 @@ class GeneralPlanner:
 
             if step_out.cancelled or step_out.saw_stop or step_out.saw_quit or step_out.saw_ask:
                 break
+            if (
+                not step_out.saw_ignore
+                and not step_out.need_vision
+                and not step_out.saw_obs
+                and not step_out.saw_next
+                and step_out.actions_executed == 0
+                and not step_out.spoken_parts
+                and (step_out.saw_done or not (step_out.metrics.raw_text or "").strip())
+                and empty_done_retries < 2
+            ):
+                empty_done_retries += 1
+                task.stuck_count += 1
+                task.add_note(
+                    "SYSTEM",
+                    "Bare DONE or empty response did nothing. Emit the required action "
+                    "(e.g. READ, S 480, FOCUS <app>, T/CLIP, SAY, or ASK) — use IGNORE only for ambient chatter.",
+                )
+                task.add_history("RETRY_EMPTY_DONE")
+                if empty_done_retries >= 2:
+                    task.vision_next = True
+                continue
             if step_out.saw_done and not step_out.saw_next:
                 break
             if step_out.saw_ignore and step_out.actions_executed == 0 and not step_out.spoken_parts:
@@ -2705,6 +3050,28 @@ class GeneralPlanner:
         step_out = await self._run_semantic_step(
             instruction, snap, desktop_rect, task, dry_run=dry_run, cmd_id=idx, obs_wait_ms=obs_wait_ms,
         )
+
+        is_noop_done = (
+            not step_out.cancelled
+            and not step_out.saw_stop
+            and not step_out.saw_quit
+            and not step_out.saw_ask
+            and not step_out.saw_ignore
+            and not step_out.need_vision
+            and not step_out.saw_obs
+            and not step_out.saw_next
+            and step_out.actions_executed == 0
+            and not step_out.spoken_parts
+            and (step_out.saw_done or not (step_out.metrics.raw_text or "").strip())
+        )
+        if is_noop_done:
+            task.add_note(
+                "SYSTEM",
+                "Bare DONE or empty response did nothing. Emit the required action "
+                "(e.g. READ, S 480, FOCUS <app>, T/CLIP, SAY, or ASK) — use IGNORE only for ambient chatter.",
+            )
+            task.add_history("RETRY_EMPTY_DONE")
+            step_out.saw_next = True
 
         if step_out.need_vision or step_out.saw_next or step_out.saw_obs:
             return await self._continue_task_loop(

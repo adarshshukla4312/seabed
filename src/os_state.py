@@ -470,20 +470,21 @@ def _extract_doc_text_fallback(auto: Any, fg_el: Any, max_chars: int) -> list[st
     return out
 
 
-def extract_visible_text(
+def extract_visible_text_with_title(
     skip_pids: set[int] | None = None,
     max_chars: int = 2400,
-    time_budget_ms: float = 180.0,
-) -> str:
-    """Extract visible foreground window text in reading order via cached UIA query."""
+    time_budget_ms: float = 260.0,
+) -> tuple[str, str]:
+    """Extract (window_title, visible_text) from the actual foreground window read by UIA."""
     t0 = time.perf_counter()
     if sys.platform != "win32" or max_chars <= 0:
-        return ""
+        return "", ""
 
     skip = skip_pids or set()
     budget_s = max(0.02, float(time_budget_ms) / 1000.0)
     chunks: list[tuple[int, int, str]] = []
     doc_fallback_lines: list[str] = []
+    win_title = ""
 
     try:
         import uiautomation as auto
@@ -491,7 +492,11 @@ def extract_visible_text(
         with auto.UIAutomationInitializerInThread():
             fg = _get_foreground_control(auto, skip)
             if fg is None:
-                return ""
+                return "", ""
+            try:
+                win_title = _norm_text(fg.Name, limit=120)
+            except Exception:
+                win_title = ""
 
             win_rect = (0, 0, 1920, 1080)
             try:
@@ -545,7 +550,7 @@ def extract_visible_text(
                     ct_short = ct_name.replace("Control", "")
                     if rr - rl < 4 or rb - rt < 4:
                         continue
-                    nm = _norm_text(el.CachedName, limit=240)
+                    nm = _norm_text(el.CachedName, limit=800)
                     val = ""
                     if ct_short in _VALUE_TYPES:
                         try:
@@ -615,7 +620,21 @@ def extract_visible_text(
     result = "\n".join(lines)
     if len(result) > max_chars:
         result = result[: max(0, max_chars - 1)].rstrip() + "…"
-    return result
+    return win_title, result
+
+
+def extract_visible_text(
+    skip_pids: set[int] | None = None,
+    max_chars: int = 2400,
+    time_budget_ms: float = 260.0,
+) -> str:
+    """Extract visible foreground window text in reading order via cached UIA query."""
+    _title, text = extract_visible_text_with_title(
+        skip_pids=skip_pids,
+        max_chars=max_chars,
+        time_budget_ms=time_budget_ms,
+    )
+    return text
 
 
 def list_open_windows(

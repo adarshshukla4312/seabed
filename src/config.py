@@ -31,9 +31,8 @@ DEFAULT_MODELS: dict[str, str] = {
 # Ordered fast failover candidates (provider, model, reasoning_effort, supports_vision).
 # Preserves DEFAULT_MODELS untouched for benchmark parity.
 FAST_FAILOVER_MODELS: tuple[tuple[str, str, str, bool], ...] = (
-    ("isoquant", "deepseek-v4.1-flash", "none", True),
-    ("gemini", "gemini-3.5-flash-lite", "none", True),
     ("groq", "openai/gpt-oss-120b", "low", False),
+    ("gemini", "gemini-3.5-flash-lite", "none", True),
     ("groq", "openai/gpt-oss-20b", "low", False),
 )
 

@@ -79,6 +79,12 @@ class PhaseTrace:
     settle_total_ms: float = 0.0
     stt_no_speech_prob: float = 0.0
     stt_avg_logprob: float = 0.0
+    eot_choice: str = ""
+    eot_conf: float = 0.0
+    eot_ms: float = 0.0
+    bargein_intent: str = ""
+    bargein_conf: float = 0.0
+    bargein_ms: float = 0.0
     # Result
     actions_executed: int = 0
     summary: str = ""
@@ -188,6 +194,7 @@ class StepTrace:
     prompt_text: str = ""
     raw_output: str = ""
     actions: list[str] = field(default_factory=list)
+    action_statuses: list[str] = field(default_factory=list)
     tool_notes: str = ""
     clicked_label: str = ""
     flags: dict[str, bool] = field(default_factory=dict)
@@ -216,8 +223,41 @@ class StepTrace:
         return self
 
 
+@dataclass
+class TurnDecisionTrace:
+    """Recorded semantic end-of-turn or barge-in decision from TurnClassifier."""
+
+    ts_utc: str = ""
+    cmd_id: int = 0
+    kind: str = ""  # "eot" | "bargein"
+    model: str = ""
+    input_text: str = ""
+    active_goal: str = ""
+    choice: str = ""
+    confidence: float = 0.0
+    latency_ms: float = 0.0
+    http_status: int = 0
+    fail_open: bool = False
+    error: str = ""
+    disposition: str = ""  # "hold" | "join" | "dispatch" | "fast_dispatch" | "stop" | "continue" | "steer" | "replace"
+    gate_top: str = ""
+    gate_not_yet: float = 0.0
+    gate_ms: float = 0.0
+
+    def finalize(self) -> "TurnDecisionTrace":
+        if not self.ts_utc:
+            self.ts_utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        self.confidence = round(max(0.0, float(self.confidence or 0.0)), 4)
+        self.latency_ms = round(max(0.0, float(self.latency_ms or 0.0)), 1)
+        if len(self.input_text) > 240:
+            self.input_text = self.input_text[:237] + "..."
+        if len(self.active_goal) > 240:
+            self.active_goal = self.active_goal[:237] + "..."
+        return self
+
+
 class SessionPhaseLogger:
-    """Persists every PhaseTrace and StepTrace to JSONL and formats terminal, HUD, and exit summaries."""
+    """Persists every PhaseTrace, StepTrace, and TurnDecisionTrace to JSONL and formats summaries."""
 
     def __init__(self, log_dir: str | Path = "results/desktop_sessions", session_id: str = "") -> None:
         self.log_dir = Path(log_dir)
@@ -225,8 +265,10 @@ class SessionPhaseLogger:
         self.session_id = session_id or datetime.now().strftime("%Y%m%d_%H%M%S")
         self.log_path = self.log_dir / f"session_{self.session_id}.jsonl"
         self.trace_path = self.log_dir / f"traces_{self.session_id}.jsonl"
+        self.turn_path = self.log_dir / f"turn_decisions_{self.session_id}.jsonl"
         self.traces: list[PhaseTrace] = []
         self.step_traces: list[StepTrace] = []
+        self.turn_traces: list[TurnDecisionTrace] = []
 
     def record(self, trace: PhaseTrace) -> PhaseTrace:
         trace.finalize()
@@ -245,6 +287,15 @@ class SessionPhaseLogger:
             f.write(line + "\n")
             f.flush()
         return step
+
+    def record_turn_decision(self, td: TurnDecisionTrace) -> TurnDecisionTrace:
+        td.finalize()
+        self.turn_traces.append(td)
+        line = json.dumps(asdict(td), separators=(",", ":"), ensure_ascii=False)
+        with self.turn_path.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+            f.flush()
+        return td
 
     def format_terminal(self, trace: PhaseTrace) -> str:
         mode_tag = (trace.planner_mode or "unknown").upper()

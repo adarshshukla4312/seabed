@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from dataclasses import dataclass
@@ -127,6 +128,7 @@ def parse_dsl_line(line: str) -> ParsedAction | None:
         txt = m.group(1)
         if len(txt) >= 2 and txt[0] == '"' and txt[-1] == '"':
             txt = txt[1:-1]
+        txt = txt.replace("\\n", "\n")
         return ParsedAction(kind="type", text=txt, raw=s)
 
     m = _CMD_KEY_RE.match(s)
@@ -176,12 +178,86 @@ def parse_dsl_line(line: str) -> ParsedAction | None:
     return None
 
 
+def _split_glued_done(line: str) -> tuple[str, bool]:
+    """Split a trailing 'DONE' token from text payloads (e.g. '...together.DONE' or '...summary. DONE')."""
+    s = line.rstrip()
+    if s.endswith("DONE") and len(s) > 4:
+        prev = s[-5]
+        if prev in ".!?\"') \t":
+            return s[:-4].rstrip(), True
+    return s, False
+
+
 class LineParser:
-    """Incremental streaming parser emitting complete commands the instant '\\n' arrives."""
+    """Incremental streaming parser emitting complete commands the instant '\\n' arrives.
+
+    Handles natural multi-line continuations emitted by LLMs immediately after `T ` or `CLIP `
+    without dropping paragraphs: `T ` streams each continuation line immediately, while `CLIP `
+    buffers continuation lines until the next DSL command or `flush()` so the clipboard receives
+    the full joined payload atomically.
+    """
 
     def __init__(self) -> None:
         self._buf = ""
         self.all_text = ""
+        self._last_payload_kind: str = ""
+        self._pending_clip: str | None = None
+        self._saw_blank_after_payload: bool = False
+
+    def _flush_pending_clip(self, out: list[ParsedAction]) -> None:
+        if self._pending_clip is not None:
+            txt = self._pending_clip
+            self._pending_clip = None
+            out.append(ParsedAction(kind="clip", text=txt, raw=f"CLIP {txt[:48]}"))
+
+    def _consume_line(self, raw_line: str, out: list[ParsedAction]) -> None:
+        stripped = raw_line.strip()
+        if not stripped:
+            if self._last_payload_kind in ("type", "clip"):
+                self._saw_blank_after_payload = True
+            return
+        if stripped.startswith("```"):
+            return
+
+        act = parse_dsl_line(raw_line)
+        if act is not None:
+            self._flush_pending_clip(out)
+            self._saw_blank_after_payload = False
+            if act.kind == "clip":
+                body, glued_done = _split_glued_done(act.text)
+                self._pending_clip = body
+                self._last_payload_kind = "clip"
+                if glued_done:
+                    self._flush_pending_clip(out)
+                    self._last_payload_kind = ""
+                    out.append(ParsedAction(kind="done", raw="DONE"))
+                return
+            if act.kind == "type":
+                body, glued_done = _split_glued_done(act.text)
+                if body:
+                    self._last_payload_kind = "type"
+                    out.append(dataclasses.replace(act, text=body))
+                if glued_done:
+                    self._last_payload_kind = ""
+                    out.append(ParsedAction(kind="done", raw="DONE"))
+                return
+            self._last_payload_kind = ""
+            out.append(act)
+            return
+
+        if self._last_payload_kind in ("type", "clip"):
+            body, glued_done = _split_glued_done(stripped)
+            sep = "\n\n" if self._saw_blank_after_payload else "\n"
+            self._saw_blank_after_payload = False
+            if body:
+                if self._last_payload_kind == "clip":
+                    self._pending_clip = (self._pending_clip or "") + sep + body
+                else:
+                    out.append(ParsedAction(kind="type", text=sep + body, raw=raw_line))
+            if glued_done:
+                self._flush_pending_clip(out)
+                self._last_payload_kind = ""
+                out.append(ParsedAction(kind="done", raw="DONE"))
 
     def feed(self, chunk: str) -> list[ParsedAction]:
         if not chunk:
@@ -191,19 +267,21 @@ class LineParser:
         actions: list[ParsedAction] = []
         while "\n" in self._buf:
             line, self._buf = self._buf.split("\n", 1)
-            act = parse_dsl_line(line)
-            if act is not None:
-                actions.append(act)
+            self._consume_line(line, actions)
         return actions
 
     def flush(self) -> list[ParsedAction]:
-        if not self._buf.strip():
+        actions: list[ParsedAction] = []
+        if self._buf.strip():
+            line = self._buf
             self._buf = ""
-            return []
-        line = self._buf
-        self._buf = ""
-        act = parse_dsl_line(line)
-        return [act] if act is not None else []
+            self._consume_line(line, actions)
+        else:
+            self._buf = ""
+        self._flush_pending_clip(actions)
+        self._last_payload_kind = ""
+        self._saw_blank_after_payload = False
+        return actions
 
 
 def parse_json_actions(raw_text: str) -> list[ParsedAction]:

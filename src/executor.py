@@ -14,11 +14,13 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from src.config import init_dpi_awareness
 from src.dsl import MAX_KEY_REPEAT, ParsedAction
 from src.perception import map_norm_to_screen
+
+ActionStatus = Literal["done", "failed", "unsupported", "dry_run", "blocked", "stale"]
 
 
 @dataclass
@@ -28,6 +30,11 @@ class ExecutionResult:
     screen_x: int = 0
     screen_y: int = 0
     error: str = ""
+    status: ActionStatus | str = ""
+
+    def __post_init__(self) -> None:
+        if not self.status:
+            self.status = "done" if self.ok else "failed"
 
 
 class PlaywrightExecutor:
@@ -98,7 +105,7 @@ class LinuxX11Executor:
     async def execute(self, action: ParsedAction, win_rect: tuple[int, int, int, int]) -> ExecutionResult:
         t0 = time.perf_counter_ns()
         if not self._xdotool:
-            return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error="xdotool not found")
+            return ExecutionResult(ok=False, exec_ms=_ms_since(t0), error="xdotool not found", status="unsupported")
         if action.kind == "click":
             px, py = map_norm_to_screen(action.x, action.y, win_rect)
             subprocess.run([self._xdotool, "mousemove", "--sync", str(px), str(py), "click", "1"], check=False)
@@ -208,7 +215,7 @@ class Win32Executor:
         except Exception as exc:
             return False, str(exc)
 
-    def _send_unicode_char(self, ch: str) -> None:
+    def _send_unicode_unit(self, code: int) -> None:
         import ctypes
         from ctypes import wintypes
 
@@ -227,11 +234,63 @@ class Win32Executor:
         class INPUT(ctypes.Structure):
             _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
 
-        code = ord(ch)
         inp_down = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(0, code, 0x0004, 0, 0)))  # KEYEVENTF_UNICODE
         inp_up = INPUT(type=1, u=_INPUTUNION(ki=KEYBDINPUT(0, code, 0x0004 | 0x0002, 0, 0)))  # + KEYUP
         arr = (INPUT * 2)(inp_down, inp_up)
         ctypes.windll.user32.SendInput(2, ctypes.byref(arr), ctypes.sizeof(INPUT))
+
+    def _send_unicode_char(self, ch: str) -> None:
+        # Encode as UTF-16LE code units so non-BMP characters (e.g. emoji) send proper surrogate pairs.
+        raw = ch.encode("utf-16-le")
+        for i in range(0, len(raw), 2):
+            unit = int.from_bytes(raw[i : i + 2], "little")
+            self._send_unicode_unit(unit)
+
+    def _clipboard_has_nontext_payload(self) -> bool:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        # CF_BITMAP=2, CF_DIB=8, CF_HDROP=15, CF_ENHMETAFILE=14, CF_DIBV5=17
+        return any(bool(user32.IsClipboardFormatAvailable(fmt)) for fmt in (2, 8, 14, 15, 17))
+
+    async def _paste_text_preserving_clipboard(self, text: str) -> bool:
+        """Paste text atomically via Ctrl+V (bypasses WinUI 3 SendInput overrun) while preserving text clipboard."""
+        from src.os_tools import clipboard_get, clipboard_set
+
+        if self._clipboard_has_nontext_payload():
+            return False
+        prev_ok, prev_txt, _prev_err = clipboard_get(max_chars=256_000)
+        if not prev_ok:
+            return False
+        set_ok, _set_err = clipboard_set(text)
+        if not set_ok:
+            return False
+        try:
+            self._send_vk(0x11, key_up=False)  # VK_CONTROL
+            await asyncio.sleep(0.025)
+            self._send_vk(0x56, key_up=False)  # 'V'
+            await asyncio.sleep(0.02)
+            self._send_vk(0x56, key_up=True)
+            # Give WinUI 3 / Chromium targets time to consume CF_UNICODETEXT before restoring.
+            await asyncio.sleep(0.085)
+        finally:
+            self._send_vk(0x11, key_up=True)
+            if prev_txt:
+                clipboard_set(prev_txt)
+        return True
+
+    async def _type_unicode_paced(self, text: str, delay_s: float = 0.008) -> None:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        for ch in text:
+            if ch == "\n":
+                user32.keybd_event(0x0D, 0, 0, 0)
+                user32.keybd_event(0x0D, 0, 0x0002, 0)
+            else:
+                self._send_unicode_char(ch)
+            if delay_s > 0:
+                await asyncio.sleep(delay_s)
 
     def _key_vk(self, name: str) -> int | None:
         low = name.strip().lower()
@@ -272,12 +331,15 @@ class Win32Executor:
             return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
 
         if action.kind == "type":
-            for ch in action.text:
-                if ch == "\n":
-                    user32.keybd_event(0x0D, 0, 0, 0)
-                    user32.keybd_event(0x0D, 0, 0x0002, 0)
-                else:
-                    self._send_unicode_char(ch)
+            txt = action.text
+            pasted = False
+            if len(txt) >= 12 or "\n" in txt:
+                try:
+                    pasted = await self._paste_text_preserving_clipboard(txt)
+                except Exception:
+                    pasted = False
+            if not pasted:
+                await self._type_unicode_paced(txt, delay_s=0.008)
             return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
 
         if action.kind == "key":

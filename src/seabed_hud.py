@@ -236,6 +236,20 @@ class SeabedHUD:
         l, t, r, b = self.pill_rect()
         return l <= x <= r and t <= y <= b
 
+    def set_pill_hidden(self, hidden: bool) -> bool:
+        """Temporarily hide or restore the floating pill without stealing focus (thread-safe Win32)."""
+        if sys.platform != "win32" or not self._pill_hwnd:
+            return False
+        try:
+            import ctypes
+
+            # SW_HIDE = 0, SW_SHOWNOACTIVATE = 4; ShowWindowAsync never blocks on the Tk main thread.
+            cmd = 0 if hidden else 4
+            ctypes.windll.user32.ShowWindowAsync(int(self._pill_hwnd), cmd)
+            return True
+        except Exception:
+            return False
+
     # ---------- Main-thread Tk lifecycle ----------
     def run(self, auto_close_ms: int = 0, on_ready: Callable[[], None] | None = None) -> None:
         init_dpi_awareness()

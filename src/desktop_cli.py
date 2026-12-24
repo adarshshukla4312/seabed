@@ -60,6 +60,12 @@ def build_phase_trace(res: Any, **kwargs: Any) -> PhaseTrace:
         "settle_total_ms": float(getattr(res, "settle_total_ms", kwargs.get("settle_total_ms", 0.0)) or 0.0) if res is not None else float(kwargs.get("settle_total_ms", 0.0) or 0.0),
         "stt_no_speech_prob": float(kwargs.get("stt_no_speech_prob", 0.0) or 0.0),
         "stt_avg_logprob": float(kwargs.get("stt_avg_logprob", 0.0) or 0.0),
+        "eot_choice": str(kwargs.get("eot_choice", "") or ""),
+        "eot_conf": float(kwargs.get("eot_conf", 0.0) or 0.0),
+        "eot_ms": float(kwargs.get("eot_ms", 0.0) or 0.0),
+        "bargein_intent": str(kwargs.get("bargein_intent", "") or ""),
+        "bargein_conf": float(kwargs.get("bargein_conf", 0.0) or 0.0),
+        "bargein_ms": float(kwargs.get("bargein_ms", 0.0) or 0.0),
     }
     base = {k: v for k, v in kwargs.items() if k in _PHASE_TRACE_FIELDS}
     payload = {**base, **{k: v for k, v in extra.items() if k in _PHASE_TRACE_FIELDS}}
@@ -160,7 +166,7 @@ class DryRunExecutor:
             print(f"  [DRY-RUN] WAIT {action.ms}ms")
         elif action.kind == "launch":
             print(f"  [DRY-RUN] LAUNCH {action.text!r}")
-        return ExecutionResult(ok=True, exec_ms=0.1, screen_x=px, screen_y=py)
+        return ExecutionResult(ok=True, exec_ms=0.1, screen_x=px, screen_y=py, status="dry_run")
 
 
 async def _background_observer(agent: ConcurrentAgent, fps: float, stop_ev: asyncio.Event) -> None:
