@@ -23,6 +23,7 @@ tmp/
 /results/calibration/
 /results/desktop_sessions/
 /results/live_isoquant/
+/results/kinglet_eval_*.json
 benchmark/replay_audio/*.raw
 demo/frames/
 
