@@ -794,6 +794,724 @@ class TestVADAndSTTBias(unittest.TestCase):
         self.assertEqual(intent, "steer")
         self.assertAlmostEqual(iconf, 0.93)
 
+    def test_seabed_controller_init_and_max_tokens_wiring(self) -> None:
+        import sys
+        from unittest.mock import patch
+        import src.seabed_app as sa
+
+        with patch.object(sys, "argv", ["seabed_app", "--dry-run", "--no-record-audio", "--no-tts"]):
+            args = sa._parse_args()
+        hud = MagicMock()
+        hud.get_own_pids = MagicMock(return_value=set())
+        ctrl = sa.SeabedController(args, hud)
+        self.assertEqual(ctrl.ablation.max_tokens, 512)
+        self.assertEqual(ctrl.ablation.max_tokens_dsl, 512)
+        self.assertEqual(ctrl.planner.agent.ablation.max_tokens, 512)
+
+    def test_ctrl_c_reads_clipboard_and_blocks_repeat_loop(self) -> None:
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        planner.executor.is_dry_run = False
+        snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), win_title="Post - Brave", win_rect=(0, 0, 1000, 1000))
+        task = TaskState(goal="Copy post content and paste in chat")
+        out1 = _StepOutcome()
+        with patch("src.general_planner.clipboard_get", return_value=(True, "https://example.com/post", "")):
+            asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="key", key="ctrl+c", raw="K ctrl+c"),
+                    snap, snap.win_rect, task.goal, task, _RepeatGuard(), out1, dry_run=False,
+                )
+            )
+        self.assertTrue(out1.saw_obs)
+        self.assertIn("https://example.com/post", task.scratchpad)
+        self.assertIn("after ctrl+c", task.scratchpad)
+
+        # Repeating ctrl+c on unchanged state when stuck must be blocked with guidance.
+        task.stuck_count = 1
+        out2 = _StepOutcome()
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="key", key="ctrl+c", raw="K ctrl+c"),
+                snap, snap.win_rect, task.goal, task, _RepeatGuard(), out2, dry_run=False,
+            )
+        )
+        self.assertTrue(out2.duplicate_blocked)
+        self.assertIn("address bar", task.scratchpad.lower())
+
+    def test_say_question_preserves_task_goal_across_yes(self) -> None:
+        planner = _make_planner()
+        snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), win_title="Post - Brave", win_rect=(0, 0, 1000, 1000))
+        task = TaskState(goal="Copy the LinkedIn post content and paste it in chat")
+        step_out = _StepOutcome(
+            actions_executed=0,
+            spoken_parts=["Should I paste the copied post content into chat now?"],
+        )
+        res = planner._result_from_step(
+            step_out, snap, task,
+            t0_ns=time.perf_counter_ns(), t_cmd_start_ns=time.perf_counter_ns(),
+            obs_wait_ms=0.0, prompt_build_ms=0.0,
+            tot_tokens=(100, 10, 0, 0.0),
+            tot_actions=0, tot_exec_ms=0.0, tot_vis_ms=0.0,
+            first_action_done_ns=0, first_cmd_ms=0.0, first_ttft_ms=0.0,
+            first_summary="", first_clicked="",
+        )
+        self.assertEqual(res.outcome, "awaiting_user")
+        self.assertEqual(res.mode, "ask")
+        next_task = planner._init_task_for_command("Yes.")
+        self.assertEqual(next_task.goal, "Copy the LinkedIn post content and paste it in chat")
+        self.assertIn("paste the copied post content", next_task.pending_question)
+
+    def test_vad_accepts_sustained_high_snr_speech_at_low_gain(self) -> None:
+        vad = EnergyVADGate(threshold=0.004, min_speech_ms=250.0, min_voiced_chunks=6)
+        # Matches real session 20261223_235001 clip_001: 3.8s clear speech, 33 dB SNR above 0.00025 floor.
+        vad.last_utterance_dur_ms = 3808.0
+        vad.last_utterance_voiced_chunks = 79
+        vad.last_utterance_metrics = {
+            "noise_floor": 0.00025,
+            "start_thresh": 0.004,
+            "speech_rms_ema": 0.0,
+            "mean_sb_rms": 0.01145,
+            "max_sb_rms": 0.03156,
+            "median_sb_ratio": 0.80,
+            "median_sb_flat": 0.004,
+        }
+        self.assertTrue(vad.is_last_utterance_valid())
+
+
+class TestUpgrade1ContractsAndTelemetry(unittest.TestCase):
+    def test_execution_result_typed_statuses_and_dry_run(self) -> None:
+        from src.desktop_cli import DryRunExecutor
+        from src.executor import ExecutionResult
+
+        self.assertEqual(ExecutionResult(ok=True, exec_ms=1.0).status, "done")
+        self.assertEqual(ExecutionResult(ok=False, exec_ms=1.0).status, "failed")
+        self.assertEqual(ExecutionResult(ok=False, exec_ms=1.0, status="stale").status, "stale")
+        res = asyncio.run(DryRunExecutor().execute(ParsedAction(kind="key", key="enter", raw="K enter"), (0, 0, 1000, 1000)))
+        self.assertTrue(res.ok)
+        self.assertEqual(res.status, "dry_run")
+
+    def test_pre_click_freshness_aborts_stale_window_and_roi(self) -> None:
+        import numpy as np
+        from src.executor import ExecutionResult
+        from src.perception import FrameSnapshot
+
+        planner = _make_planner()
+        planner.executor.is_dry_run = False
+        exec_calls: list[ParsedAction] = []
+
+        async def _fake_exec(act: ParsedAction, _rect: tuple[int, int, int, int]) -> ExecutionResult:
+            exec_calls.append(act)
+            return ExecutionResult(ok=True, exec_ms=0.5)
+
+        planner.executor.execute = _fake_exec
+        el = UIElement(idx=1, control_type="Button", name="Send", value="", rect=(100, 100, 200, 150), cx=150, cy=125)
+        old_snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="App A", win_rect=(0, 0, 1000, 1000), elements=[el])
+        new_snap = OSStateSnapshot(ts_mono_ns=2, hwnd=202, win_title="App B", win_rect=(0, 0, 1000, 1000), elements=[el])
+        planner.os_slot.get = MagicMock(return_value=new_snap)
+        task = TaskState(goal="Click Send")
+        out1 = _StepOutcome()
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="click", element_id=1, raw="C #1"),
+                old_snap, old_snap.win_rect, task.goal, task, _RepeatGuard(), out1, dry_run=False,
+            )
+        )
+        self.assertEqual(exec_calls, [])
+        self.assertEqual(out1.action_statuses, ["stale"])
+        self.assertTrue(out1.saw_next)
+
+        # ROI diff check on vision click with same HWND but altered pixels
+        planner.os_slot.get = MagicMock(return_value=old_snap)
+        black = np.zeros((1000, 1000, 3), dtype=np.uint8)
+        white = np.full((1000, 1000, 3), 255, dtype=np.uint8)
+        thumb_b = np.zeros((32, 32, 3), dtype=np.uint8)
+        thumb_w = np.full((32, 32, 3), 255, dtype=np.uint8)
+        f_old = FrameSnapshot(frame_id=1, ts_mono_ns=1, bgr_full=black, bgr_thumb=thumb_b, width=1000, height=1000, active_window_id="101", win_rect=(0, 0, 1000, 1000))
+        f_new = FrameSnapshot(frame_id=2, ts_mono_ns=2, bgr_full=white, bgr_thumb=thumb_w, width=1000, height=1000, active_window_id="101", win_rect=(0, 0, 1000, 1000))
+        planner.agent.state = MagicMock()
+        planner.agent.state.latest_frame.get = MagicMock(return_value=f_new)
+        out2 = _StepOutcome()
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="click", element_id=1, raw="C #1"),
+                old_snap, old_snap.win_rect, task.goal, task, _RepeatGuard(), out2, dry_run=False, source_frame=f_old,
+            )
+        )
+        self.assertEqual(exec_calls, [])
+        self.assertEqual(out2.action_statuses, ["stale"])
+
+    def test_hud_pill_hides_and_restores_around_covered_click(self) -> None:
+        from src.executor import ExecutionResult
+
+        planner = _make_planner()
+        planner.executor.is_dry_run = False
+        events: list[str] = []
+
+        class _FakeHUD:
+            def is_point_in_pill(self, _x: int, _y: int) -> bool:
+                return True
+
+            def set_pill_hidden(self, hidden: bool) -> bool:
+                events.append("hide" if hidden else "show")
+                return True
+
+            def set_state(self, *_a, **_kw) -> None:
+                pass
+
+        async def _fake_exec(_act: ParsedAction, _rect: tuple[int, int, int, int]) -> ExecutionResult:
+            events.append("click")
+            return ExecutionResult(ok=True, exec_ms=0.5)
+
+        planner.hud = _FakeHUD()
+        planner.executor.execute = _fake_exec
+        el = UIElement(idx=1, control_type="Edit", name="Message input", value="", rect=(400, 900, 600, 950), cx=500, cy=925)
+        snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="Chat", win_rect=(0, 0, 1000, 1000), elements=[el])
+        planner.os_slot.get = MagicMock(return_value=snap)
+        task = TaskState(goal="Click chat box")
+        out = _StepOutcome()
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="click", element_id=1, raw="C #1"),
+                snap, snap.win_rect, task.goal, task, _RepeatGuard(), out, dry_run=False,
+            )
+        )
+        self.assertEqual(events, ["hide", "click", "show"])
+        self.assertEqual(out.action_statuses, ["done"])
+        self.assertEqual(out.actions_executed, 1)
+
+        # Fallback to blocked when HUD lacks set_pill_hidden
+        class _StaticHUD:
+            def is_point_in_pill(self, _x: int, _y: int) -> bool:
+                return True
+
+            def set_state(self, *_a, **_kw) -> None:
+                pass
+
+        events.clear()
+        planner.hud = _StaticHUD()
+        out_blk = _StepOutcome()
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="click", element_id=1, raw="C #1"),
+                snap, snap.win_rect, task.goal, task, _RepeatGuard(), out_blk, dry_run=False,
+            )
+        )
+        self.assertEqual(events, [])
+        self.assertEqual(out_blk.action_statuses, ["blocked"])
+        self.assertTrue(out_blk.saw_next)
+
+    def test_tool_notes_added_avoids_stale_read_leak_on_win_replace(self) -> None:
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="Post", win_rect=(0, 0, 1000, 1000))
+        task = TaskState(goal="Switch to chat")
+        task.add_note("READ", "Old LinkedIn post text")
+        task.add_note("WINDOWS", "Old Win [old.exe]")
+        out = _StepOutcome()
+        with patch("src.os_state.list_open_windows_with_exe", return_value=[(202, "Chat", "chat.exe")]):
+            asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="win_list", raw="WIN"),
+                    snap, snap.win_rect, task.goal, task, _RepeatGuard(), out, dry_run=False,
+                )
+            )
+        delta = "\n".join(out.tool_notes_added)
+        self.assertIn("[WINDOWS] Chat [chat.exe]", delta)
+        self.assertNotIn("[READ]", delta)
+        self.assertEqual(out.action_statuses, ["done"])
+
+    def test_turn_classifier_meta_and_session_review_rendering(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from src.session_logger import PhaseTrace, SessionPhaseLogger, StepTrace, TurnDecisionTrace
+        from src.session_review import format_review
+        from src.turn_classifier import TurnClassifier
+
+        clf = TurnClassifier(api_key="test")
+        fake_client = MagicMock()
+
+        async def _boom(*_a, **_kw):
+            raise RuntimeError("boom timeout")
+
+        fake_client.post = _boom
+        clf._client = fake_client
+        choice, conf, _ms = asyncio.run(clf.classify_eot("Open"))
+        self.assertEqual((choice, conf), ("complete", 0.0))
+        self.assertTrue(clf.last_meta["fail_open"])
+        self.assertIn("boom timeout", clf.last_meta["error"])
+
+        with tempfile.TemporaryDirectory() as td:
+            logger = SessionPhaseLogger(log_dir=td, session_id="test_u1")
+            logger.record(PhaseTrace(cmd_id=1, transcript="Open Notes", outcome="ok", e2e_from_speech_end_ms=500.0, eot_choice="complete", eot_conf=0.95, eot_ms=320.0))
+            logger.record_step(StepTrace(cmd_id=1, step_idx=1, phase="semantic", provider="isoquant", model="deepseek-v4.1-flash", http_status=200, actions=["C #1"], action_statuses=["stale"], raw_output="C #1"))
+            logger.record_turn_decision(TurnDecisionTrace(cmd_id=0, kind="eot", choice="hold", confidence=0.91, latency_ms=410.0, input_text="Open", disposition="hold"))
+            logger.record_turn_decision(TurnDecisionTrace(cmd_id=1, kind="eot", choice="complete", confidence=0.95, latency_ms=320.0, input_text="Open Notes", disposition="join"))
+            report = format_review(Path(td), "test_u1")
+            self.assertIn("turn_clf:", report)
+            self.assertIn("status=['stale']", report)
+            self.assertIn("step1:act_stale", report)
+            self.assertIn("HELD / STOP TURN DECISIONS", report)
+            self.assertIn("eot->hold", report)
+
+    def test_silero_onnx_hybrid_vad_rescues_low_gain_speech(self) -> None:
+        from pathlib import Path
+        from src.audio_bargein import EnergyVADGate, SileroOnnxScorer
+
+        model_p = Path(".cache/models/silero_vad.onnx")
+        vad = EnergyVADGate(threshold=0.004, min_speech_ms=250.0, min_voiced_chunks=6, use_silero=False)
+        vad.last_utterance_dur_ms = 600.0
+        vad.last_utterance_voiced_chunks = 10
+        vad.last_utterance_metrics = {
+            "noise_floor": 0.00025,
+            "start_thresh": 0.004,
+            "mean_sb_rms": 0.011,
+            "max_sb_rms": 0.025,
+            "median_sb_ratio": 0.48,
+            "median_sb_flat": 0.007,
+            "silero_max_prob": 0.99,
+            "silero_voiced_chunks": 12,
+        }
+        self.assertTrue(vad.is_last_utterance_valid())
+        if model_p.exists():
+            sc = SileroOnnxScorer(model_path=model_p, auto_download=False)
+            self.assertTrue(sc.load())
+            import numpy as np
+            prob = sc.score(np.zeros(512, dtype=np.float32))
+            self.assertLess(prob, 0.2)
+
+    def test_kinglet_gate_onnx_scoring_and_latency(self) -> None:
+        from pathlib import Path
+        from src.kinglet_gate import GateCandidate, KingletGateONNX
+
+        if not Path(".cache/models/kinglet_gate/kinglet_gate_int8.onnx").exists():
+            self.skipTest("kinglet_gate_int8.onnx not exported")
+        gate = KingletGateONNX()
+        self.assertTrue(gate.load())
+        cands = [
+            GateCandidate("app:Calculator", "app", "Calculator"),
+            GateCandidate("app:Notepad", "app", "Notepad"),
+            GateCandidate("el:37", "element", "Message input", app="Antigravity", detail="Edit", element_id=37),
+        ]
+        # Warm cache
+        gate.score("warmup", cands, cache_key="t1")
+        r_calc = gate.score("Open Calculator.", cands, cache_key="t1")
+        r_inc = gate.score("I want you to", cands, cache_key="t1")
+        self.assertIsNotNone(r_calc)
+        self.assertIsNotNone(r_inc)
+        assert r_calc is not None and r_inc is not None
+        self.assertEqual(r_calc.top_choice, "app:Calculator")
+        self.assertGreaterEqual(r_calc.best_candidate_prob, 0.85)
+        self.assertLess(r_calc.latency_ms, 50.0)
+        self.assertEqual(r_inc.top_choice, "@not_yet")
+        self.assertGreaterEqual(r_inc.not_yet_prob, 0.85)
+
+    def test_duplicate_edit_click_hints_type_or_paste(self) -> None:
+        planner = _make_planner()
+        planner.executor.is_dry_run = False
+        el = UIElement(idx=37, control_type="Edit", name="Message input", value="", rect=(100, 100, 300, 140), cx=200, cy=120)
+        snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="Chat", win_rect=(0, 0, 1000, 1000), elements=[el])
+        task = TaskState(goal="Paste text")
+        task.stuck_count = 1
+        win_low = "chat"
+        from src.general_planner import _snap_signature
+        task.last_click_sig = (win_low, "message input", _snap_signature(snap))
+        out = _StepOutcome()
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="click", element_id=37, raw="C #37"),
+                snap, snap.win_rect, task.goal, task, _RepeatGuard(), out, dry_run=False,
+            )
+        )
+        self.assertTrue(out.duplicate_blocked)
+        self.assertEqual(out.action_statuses, ["blocked"])
+        self.assertIn("ctrl+v", "\n".join(out.tool_notes_added))
+
+    def test_kinglet_query_and_role_normalization_and_incremental_cache(self) -> None:
+        from pathlib import Path
+        from src.kinglet_gate import GateCandidate, KingletGateONNX, normalize_gate_query, normalize_uia_role
+
+        self.assertEqual(normalize_gate_query("Open Notepad."), "open notepad")
+        self.assertEqual(normalize_gate_query("  Close this tab, please!  "), "close this tab please")
+        self.assertEqual(normalize_uia_role("ButtonControl"), "button")
+        self.assertEqual(normalize_uia_role("EditControl"), "text field")
+        self.assertEqual(normalize_uia_role("DocumentControl"), "document")
+        if not Path(".cache/models/kinglet_gate/kinglet_gate_int8.onnx").exists():
+            self.skipTest("kinglet_gate_int8.onnx not exported")
+        gate = KingletGateONNX()
+        self.assertTrue(gate.load())
+        el_tab = UIElement(idx=1, control_type="ButtonControl", name="New Tab", value="", rect=(0, 0, 10, 10), cx=5, cy=5)
+        cands = KingletGateONNX.build_candidates(
+            [el_tab],
+            ["Calculator", "Notepad"],
+            win_title="Example - Brave",
+            open_windows=[(11, "Readme.txt - Notepad", "Notepad.exe")],
+        )
+        r_np = gate.score("Open Notepad.", cands, cache_key="k1")
+        r_tab = gate.score("Open a new tab.", cands, cache_key="k1")
+        cands_no_sys = KingletGateONNX.build_candidates(
+            [el_tab],
+            ["Calculator", "Notepad"],
+            win_title="Example - Brave",
+            open_windows=[(11, "Readme.txt - Notepad", "Notepad.exe")],
+            include_system=False,
+        )
+        r_tab_el = gate.score("Open a new tab.", cands_no_sys, cache_key="k1_nosys")
+        assert r_np is not None and r_tab is not None and r_tab_el is not None
+        self.assertEqual(r_np.top_choice, "app:Notepad")
+        self.assertEqual(r_tab.top_choice, "sys:new_tab")
+        self.assertEqual(r_tab_el.top_choice, "el:1")
+        # Different cache_key with identical candidates must hit per-candidate vector cache.
+        r_cached = gate.score("Open Notepad.", cands, cache_key="k2")
+        assert r_cached is not None
+        self.assertTrue(r_cached.screen_cached)
+
+    def test_turn_classifier_empty_timeout_and_stop_and_answer(self) -> None:
+        import httpx
+        from src.turn_classifier import TurnClassifier
+
+        clf = TurnClassifier(api_key="test")
+        fake_client = MagicMock()
+
+        async def _timeout(*_a, **_kw):
+            raise httpx.ReadTimeout("")
+
+        fake_client.post = _timeout
+        clf._client = fake_client
+        choice, conf, _ms = asyncio.run(clf.classify_eot("Open Notepad"))
+        self.assertEqual((choice, conf), ("complete", 0.0))
+        self.assertTrue(clf.last_meta["fail_open"])
+        self.assertEqual(clf.last_meta["error"], "ReadTimeout")
+
+        async def _stop_ans(*_a, **_kw):
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {"answers": {"intent": {"choice": "stop_and_answer", "confidence": 0.91}}}
+            return resp
+
+        fake_client.post = _stop_ans
+        bi_choice, bi_conf, _ms = asyncio.run(clf.classify_bargein("Search Tokyo", "Stop that, what did you just do?"))
+        self.assertEqual(bi_choice, "stop_and_answer")
+        self.assertAlmostEqual(bi_conf, 0.91, places=2)
+
+    def test_read_window_mismatch_and_pending_question_and_recall(self) -> None:
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="current time in Tokyo - Brave", win_rect=(0, 0, 1000, 1000))
+        task = TaskState(goal="Search Tokyo time")
+        task.add_milestone("Opened Google Search")
+        out = _StepOutcome()
+        with patch("src.os_state.extract_visible_text_with_title", return_value=("Antigravity IDE", "wrong window text")):
+            asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="read", raw="READ"),
+                    snap, snap.win_rect, task.goal, task, _RepeatGuard(), out, dry_run=False,
+                )
+            )
+        self.assertEqual(out.action_statuses, ["stale"])
+        self.assertIn("Focus changed before reading", "\n".join(out.tool_notes_added))
+        task.pending_question = "Should I close this tab?"
+        task.updated_at = __import__("time").monotonic()
+        planner._last_task = task
+        self.assertTrue(planner.has_pending_question())
+        self.assertIn("Opened Google Search", planner.last_run_recall())
+
+    def test_pause_on_speech_blocks_side_effect_until_resolved(self) -> None:
+        from src.executor import ExecutionResult
+
+        planner = _make_planner()
+        planner.executor.is_dry_run = False
+        ran: list[str] = []
+
+        async def _fake_exec(act: ParsedAction, _rect: tuple[int, int, int, int]) -> ExecutionResult:
+            ran.append(act.text)
+            return ExecutionResult(ok=True, exec_ms=0.5)
+
+        planner.executor.execute = _fake_exec
+        snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="Antigravity", win_rect=(0, 0, 1000, 1000))
+        task = TaskState(goal="Search Tokyo")
+        out = _StepOutcome()
+
+        async def _run() -> None:
+            planner.pause_for_speech()
+            t = asyncio.create_task(
+                planner._execute_one_action(
+                    ParsedAction(kind="launch", text="https://www.google.com/search?q=tokyo", raw="L https://www.google.com/search?q=tokyo"),
+                    snap, snap.win_rect, task.goal, task, _RepeatGuard(), out, dry_run=False,
+                )
+            )
+            await asyncio.sleep(0.05)
+            self.assertEqual(ran, [])  # Frozen during foreground speech!
+            t.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await t
+            planner.resume_from_speech()
+            self.assertFalse(planner.is_speech_paused())
+
+        asyncio.run(_run())
+        self.assertEqual(ran, [])
+
+    def test_build_prompt_includes_open_windows_and_topk_ranking(self) -> None:
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        els = [
+            UIElement(idx=i, control_type="Button", name=f"Item {i}", value="", rect=(0, i * 20, 100, i * 20 + 18), cx=50, cy=i * 20 + 9)
+            for i in range(1, 22)
+        ]
+        snap = OSStateSnapshot(ts_mono_ns=1, hwnd=101, win_title="Untitled - Notepad", win_rect=(0, 0, 1000, 1000), elements=els)
+        planner.set_element_ranker(lambda _q, _s, _k: [3, 7, 19])
+        with patch("src.os_state.list_open_windows_with_exe", return_value=[(202, "Brave Blog - Brave", "brave.exe"), (101, "Untitled - Notepad", "Notepad.exe")]):
+            prompt = planner._build_prompt(snap, "Switch to Brave browser")
+        self.assertIn("Open: Brave Blog - Brave [brave.exe]", prompt)
+        self.assertIn("[3]", prompt)
+        self.assertIn("[19]", prompt)
+        self.assertNotIn("[12]", prompt)
+
+    def test_win32_type_uses_clipboard_paste_and_utf16_fallback(self) -> None:
+        from unittest.mock import patch
+        from src.executor import Win32Executor
+
+        ex = Win32Executor()
+        long_txt = "Introducing Integration Graph"
+        calls: list[tuple[str, object]] = []
+
+        async def _fake_paste(txt: str) -> bool:
+            calls.append(("paste", txt))
+            return True
+
+        async def _fake_paced(txt: str, delay_s: float = 0.008) -> None:
+            calls.append(("paced", txt))
+
+        with patch.object(ex, "_paste_text_preserving_clipboard", side_effect=_fake_paste), patch.object(
+            ex, "_type_unicode_paced", side_effect=_fake_paced
+        ):
+            r_long = asyncio.run(ex.execute(ParsedAction(kind="type", text=long_txt, raw=f"T {long_txt}"), (0, 0, 1000, 1000)))
+            r_short = asyncio.run(ex.execute(ParsedAction(kind="type", text="hello", raw="T hello"), (0, 0, 1000, 1000)))
+            r_nl = asyncio.run(ex.execute(ParsedAction(kind="type", text="a\nb", raw="T a\nb"), (0, 0, 1000, 1000)))
+        self.assertTrue(r_long.ok and r_short.ok and r_nl.ok)
+        self.assertEqual(calls, [("paste", long_txt), ("paced", "hello"), ("paste", "a\nb")])
+
+        units: list[int] = []
+        with patch.object(ex, "_send_unicode_unit", side_effect=lambda u: units.append(u)):
+            ex._send_unicode_char("🚀")
+        # Non-BMP emoji must emit a UTF-16 surrogate pair (high + low).
+        self.assertEqual(len(units), 2)
+        self.assertTrue(0xD800 <= units[0] <= 0xDBFF)
+        self.assertTrue(0xDC00 <= units[1] <= 0xDFFF)
+
+    def test_turn_gate_not_swallowed_by_resume_from_speech(self) -> None:
+        from pathlib import Path
+
+        src = Path("src/seabed_app.py").read_text(encoding="utf-8")
+        self.assertNotIn('elif hasattr(self.planner, "resume_from_speech"):', src)
+        self.assertIn("not active_now\n                            and self._turn_gate_mode != \"off\"", src)
+        self.assertIn('and "**" not in draft_src', src)
+
+    def test_speculative_skips_cooldown_and_logs_429_trace(self) -> None:
+        from unittest.mock import MagicMock
+
+        planner = _make_planner()
+        primary_prov = planner.agent.provider_cfg.provider
+        primary_model = planner.agent.provider_cfg.resolved_model()
+        planner._mark_cooldown(primary_prov, primary_model, retry_after_s=60.0)
+        cands = planner._candidate_specs(include_primary=True, require_vision=False)
+        self.assertNotEqual((cands[0][0], cands[0][1]), (primary_prov, primary_model))
+
+        trace_logger = MagicMock()
+        planner.set_step_logger(trace_logger)
+        snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), hwnd=1, win_title="Test", win_rect=(0, 0, 1000, 1000))
+        spec = __import__("src.general_planner", fromlist=["SpeculativePlan"]).SpeculativePlan(
+            draft_instruction="Open Calculator",
+            snap=snap,
+            desktop_rect=(0, 0, 1000, 1000),
+            t_start_ns=time.perf_counter_ns(),
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            prompt_text="Cmd: Open Calculator",
+        )
+        spec.metrics.http_status = 429
+        spec.metrics.raw_text = "rate limit"
+        spec.done_event.set()
+        spec.action_available.set()
+
+        async def _fake_exec_cmd(*_a, **_kw):
+            from src.general_planner import PlanResult
+
+            return PlanResult(mode="semantic", outcome="ok", actions_executed=1, goal="Open Calculator")
+
+        planner.execute_command = _fake_exec_cmd
+        res = asyncio.run(planner.commit_or_replan(spec, "Open Calculator", idx=1, dry_run=True))
+        self.assertEqual(res.outcome, "ok")
+        trace_logger.record_step.assert_called_once()
+        recorded = trace_logger.record_step.call_args[0][0]
+        self.assertEqual(recorded.phase, "semantic_spec")
+        self.assertEqual(recorded.http_status, 429)
+
+    def test_kinglet_system_candidates_handoff_and_safe_short_silence(self) -> None:
+        from src.kinglet_gate import GateResult, KingletGateONNX
+
+        els = [UIElement(idx=1, control_type="Button", name="Save", value="", rect=(0, 0, 50, 30), cx=25, cy=15)]
+        wins = [(10, "Introducing Integration Graph - Brave", "brave.exe")]
+        with_sys = KingletGateONNX.build_candidates(els, ["Notepad"], win_title="Doc - Brave", open_windows=wins, include_system=True)
+        no_sys = KingletGateONNX.build_candidates(els, ["Notepad"], win_title="Doc - Brave", open_windows=wins, include_system=False)
+        self.assertTrue(any(c.id == "sys:quit" for c in with_sys))
+        self.assertFalse(any(c.id.startswith("sys:") for c in no_sys))
+        win_c = next(c for c in with_sys if c.id == "win:brave")
+        self.assertEqual(win_c.text, "brave")
+        self.assertIn("Introducing Integration Graph", win_c.detail)
+
+        ho = GateResult("@handoff", 0.96, 0.01, 0.96, 0.01, "el:1", 0.02)
+        self.assertTrue(ho.is_fast_complete(prob_thresh=0.80, ny_thresh=0.18))
+        self.assertFalse(ho.is_safe_short_silence())
+
+        app_ok = GateResult("app:Calculator", 0.99, 0.0, 0.0, 0.0, "app:Calculator", 0.99)
+        self.assertTrue(app_ok.is_safe_short_silence())
+        close_tab = GateResult("sys:close_tab", 0.98, 0.01, 0.0, 0.0, "sys:close_tab", 0.98)
+        self.assertFalse(close_tab.is_safe_short_silence())
+
+    def test_energy_vad_dynamic_silence_chunks_resets_on_end(self) -> None:
+        import numpy as np
+
+        vad = EnergyVADGate(threshold=0.01, silence_chunks=15, use_silero=False)
+        t = np.arange(512, dtype=np.float32) / 16000.0
+        tone = 0.08 * np.sin(2.0 * np.pi * 600.0 * t)
+        silence = np.zeros(512, dtype=np.float32)
+        for _ in range(4):
+            vad.process_chunk(tone)
+        self.assertTrue(vad.in_speech)
+        vad.dynamic_silence_chunks = 8
+        edges = [vad.process_chunk(silence)[2] for _ in range(8)]
+        self.assertEqual(edges[-1], "end")
+        self.assertIsNone(vad.dynamic_silence_chunks)
+
+    def test_line_parser_preserves_multiline_type_clip_and_glued_done(self) -> None:
+        from src.dsl import LineParser
+
+        p = LineParser()
+        raw_t = (
+            "FOCUS Notepad\n"
+            "T FlashCUA Heading\n\n"
+            "This post walks through seven techniques.DONE"
+        )
+        acts = p.feed(raw_t) + p.flush()
+        self.assertEqual([a.kind for a in acts], ["focus", "type", "type", "done"])
+        self.assertEqual(acts[1].text, "FlashCUA Heading")
+        self.assertEqual(acts[2].text, "\n\nThis post walks through seven techniques.")
+
+        p2 = LineParser()
+        raw_c = "CLIP Heading\n\nFirst paragraph here.\nFOCUS Notepad\nK ctrl+v\nDONE"
+        acts2 = p2.feed(raw_c) + p2.flush()
+        self.assertEqual([a.kind for a in acts2], ["clip", "focus", "key", "done"])
+        self.assertEqual(acts2[0].text, "Heading\n\nFirst paragraph here.")
+
+    def test_launch_focuses_existing_window_and_blocks_caption_close(self) -> None:
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        planner.executor.is_dry_run = False
+        exec_called: list[str] = []
+
+        async def _fake_exec(act: ParsedAction, _rect: tuple[int, int, int, int]):
+            from src.executor import ExecutionResult
+
+            exec_called.append(act.raw)
+            return ExecutionResult(ok=True, exec_ms=1.0)
+
+        planner.executor.execute = _fake_exec
+        el_close = UIElement(
+            idx=24,
+            control_type="Button",
+            name="Close",
+            value="",
+            rect=(960, 0, 1000, 40),
+            cx=980,
+            cy=20,
+            is_chrome=True,
+        )
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            hwnd=55,
+            win_title="New Tab - Brave",
+            win_rect=(0, 0, 1000, 1000),
+            elements=[el_close],
+        )
+        planner.os_slot.get = MagicMock(return_value=snap)
+        out_cap = _StepOutcome()
+        task_cap = TaskState(goal="Close this tab")
+        asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="click", element_id=24, raw="C #24"),
+                snap, snap.win_rect, task_cap.goal, task_cap, _RepeatGuard(), out_cap, dry_run=False,
+            )
+        )
+        self.assertEqual(out_cap.action_statuses, ["blocked"])
+        self.assertEqual(exec_called, [])
+
+        out_l = _StepOutcome()
+        task_l = TaskState(goal="Switch to Brave browser.")
+        with patch("src.os_state.list_open_windows_with_exe", return_value=[(77, "FlashCUA - Brave", "brave.exe")]), patch(
+            "src.os_state.focus_window_by_title", return_value=(True, "FlashCUA - Brave", "")
+        ) as mock_focus:
+            asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="launch", text="Brave", raw="L Brave"),
+                    snap, snap.win_rect, task_l.goal, task_l, _RepeatGuard(), out_l, dry_run=False,
+                )
+            )
+        mock_focus.assert_called_once()
+        self.assertEqual(exec_called, [])
+        self.assertEqual(out_l.action_statuses, ["done"])
+        self.assertIn("Focused FlashCUA - Brave", out_l.first_summary)
+
+        # Explicit "new window" request must bypass focus-reuse and launch normally.
+        out_new = _StepOutcome()
+        task_new = TaskState(goal="Open a new window of Brave.")
+        with patch("src.os_state.list_open_windows_with_exe", return_value=[(77, "FlashCUA - Brave", "brave.exe")]), patch(
+            "src.os_state.focus_window_by_title", return_value=(True, "FlashCUA - Brave", "")
+        ) as mock_focus2:
+            asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="launch", text="Brave", raw="L Brave"),
+                    snap, snap.win_rect, task_new.goal, task_new, _RepeatGuard(), out_new, dry_run=False,
+                )
+            )
+        mock_focus2.assert_not_called()
+        self.assertEqual(exec_called, ["L Brave"])
+
+    def test_clip_inline_done_split_and_bare_done_retry(self) -> None:
+        from src.dsl import LineParser
+
+        p = LineParser()
+        acts = p.feed("CLIP Summary text. DONE\n") + p.flush()
+        self.assertEqual([a.kind for a in acts], ["clip", "done"])
+        self.assertEqual(acts[0].text, "Summary text.")
+
+        planner = _make_planner()
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            hwnd=1,
+            win_title="Blog - Brave",
+            win_rect=(0, 0, 1000, 1000),
+            content_count=2,
+            elements=[_el(1, "Article link"), _el(2, "Next section")],
+        )
+        planner.os_slot.get = MagicMock(return_value=snap)
+        calls: list[int] = []
+
+        async def _fake_sem(*_a, **_kw):
+            calls.append(1)
+            if len(calls) == 1:
+                return _StepOutcome(saw_done=True)
+            return _StepOutcome(actions_executed=1, first_summary="Read screen text", saw_done=True)
+
+        planner._run_semantic_step = _fake_sem
+        res = asyncio.run(planner.execute_command("Summarize heading and write it in Notepad.", idx=1, dry_run=True))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(res.outcome, "ok")
+
 
 if __name__ == "__main__":
     unittest.main()

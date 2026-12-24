@@ -83,16 +83,18 @@ A consistent, varied suite of real-world desktop scenarios for testing **Seabed*
 ---
 
 ## Automated Offline Regression Suite
-Run this anytime without spending Groq STT quota:
+Run the offline regression suite locally:
 ```powershell
 .\.venv\Scripts\python.exe -m unittest tests/test_root_causes_regression.py -v
 ```
 
 ## Session-over-Session Scorecard
-| Session ID | Provider / Model | STT Engine | OK | `<=800ms` | p50 E2E (ms) | p50 `llm_1st` (ms) | False Clicks | Dup Loops | Notes |
+*The example rows below come from local Windows testing sessions (raw logs and microphone audio are excluded from Git).*
+
+| Local Run | Provider / Model | STT Engine | OK | `<=800ms` | p50 E2E (ms) | p50 `llm_1st` (ms) | False Clicks | Dup Loops | Notes |
 | --- | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
-| `20261223_203125` | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3` | — | — | — | — | Multiple (HUD/Revoke/Cancel) | 7× `READ` | Baseline before 7 fixes |
-| `20261223_204147` | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `6/18` | `0/6` | `2605` | `1481` | 3 (modal tabs + `Cancel`) | 2× Create, 3× `Reload`, 3× `SAY` | Baseline before modal/confirm/VAD/memory fixes |
-| `20261223_210252` | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `7/18` | `0/7` | `2389` | `1312` | 2 (`Toggle Sidebar` + `alt+f4` on IDE after Brave closed) | 10×/8× `alt+tab`, 11× empty `NEXT` | `vision=0`, 0 modal tab jumps; fixed focus settle, close-window boundary, empty-`NEXT`, `STOP` vs `esc`, Icelandic STT guard |
-| `20261223_211738` | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` + `google` | `0/8` | `0/0` | — | — | 0 | 0 | **Noisy room w/ Hindi chatter:** `Notepad` missed 4× (truncated out of `installed_names(18)` + `keep_thresh` glued chatter + `google` dropped fallback); fixed app prioritization, adaptive `keep_thresh`, foreground `mean/max_sb` gate, and local `base.en` fallback (7/7 offline!) |
+| Early baseline | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3` | — | — | — | — | Multiple (HUD/Revoke/Cancel) | 7× `READ` | Baseline before modal, HUD, and read-loop fixes |
+| Second baseline | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `6/18` | `0/6` | `2605` | `1481` | 3 (modal tabs + `Cancel`) | 2× Create, 3× `Reload`, 3× `SAY` | Baseline before modal, confirmation, VAD, and memory fixes |
+| Post-modal-fix run | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `7/18` | `0/7` | `2389` | `1312` | 2 (`Toggle Sidebar` + `alt+f4` on IDE after Brave closed) | 10×/8× `alt+tab`, 11× empty `NEXT` | `vision=0`, 0 modal tab jumps; fixed focus settle, close-window boundary, empty-`NEXT`, `STOP` vs `esc` |
+| Noisy-room test | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` + `google` | `0/8` | `0/0` | — | — | 0 | 0 | Background chatter caused `Notepad` misses; fixed app ranking, adaptive silence threshold, foreground speech gate, and local `base.en` fallback |
 | *(next run)* | | | | | | | | | |
