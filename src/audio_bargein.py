@@ -162,6 +162,79 @@ class SileroVADGate:
         return self.in_speech, round(prob, 4), edge
 
 
+class SileroOnnxScorer:
+    """Pure onnxruntime + NumPy Silero VAD scorer (~0.37ms per 32ms chunk on CPU, zero torch)."""
+
+    MODEL_URL = "https://raw.githubusercontent.com/snakers4/silero-vad/master/src/silero_vad/data/silero_vad.onnx"
+    DEFAULT_PATH = Path(".cache/models/silero_vad.onnx")
+
+    def __init__(self, model_path: str | Path | None = None, auto_download: bool = False) -> None:
+        self.model_path = Path(model_path) if model_path is not None else self.DEFAULT_PATH
+        self.auto_download = bool(auto_download)
+        self._sess: Any = None
+        self._state: np.ndarray = np.zeros((2, 1, 128), dtype=np.float32)
+        self._ctx: np.ndarray = np.zeros((1, 64), dtype=np.float32)
+        self._sr: np.ndarray = np.array(SAMPLE_RATE, dtype=np.int64)
+        self.available: bool = False
+
+    def load(self) -> bool:
+        if self._sess is not None:
+            return True
+        if not self.model_path.exists():
+            if not self.auto_download:
+                return False
+            try:
+                import httpx
+
+                self.model_path.parent.mkdir(parents=True, exist_ok=True)
+                with httpx.stream("GET", self.MODEL_URL, timeout=20.0, follow_redirects=True) as resp:
+                    resp.raise_for_status()
+                    tmp = self.model_path.with_suffix(".tmp")
+                    with tmp.open("wb") as f:
+                        for chunk in resp.iter_bytes():
+                            f.write(chunk)
+                    tmp.replace(self.model_path)
+            except Exception:
+                return False
+        try:
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.inter_op_num_threads = 1
+            opts.intra_op_num_threads = 1
+            self._sess = ort.InferenceSession(
+                str(self.model_path),
+                providers=["CPUExecutionProvider"],
+                sess_options=opts,
+            )
+            self.reset()
+            self.available = True
+            return True
+        except Exception:
+            self._sess = None
+            self.available = False
+            return False
+
+    def reset(self) -> None:
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._ctx = np.zeros((1, 64), dtype=np.float32)
+
+    def score(self, chunk_f32: np.ndarray) -> float:
+        if not self.available and not self.load():
+            return -1.0
+        assert self._sess is not None
+        x = chunk_f32.astype(np.float32, copy=False).reshape(-1)
+        if x.size != VAD_CHUNK_SAMPLES:
+            if x.size < VAD_CHUNK_SAMPLES:
+                x = np.pad(x, (0, VAD_CHUNK_SAMPLES - x.size))
+            else:
+                x = x[:VAD_CHUNK_SAMPLES]
+        inp = np.concatenate([self._ctx, x[None, :]], axis=1).astype(np.float32, copy=False)
+        out, self._state = self._sess.run(None, {"input": inp, "state": self._state, "sr": self._sr})
+        self._ctx = inp[:, -64:]
+        return float(out[0, 0])
+
+
 class EnergyVADGate:
     """Spectral speech-band + adaptive hysteresis VAD with sample-clock timing and 2-tier barge-in.
 
@@ -186,6 +259,9 @@ class EnergyVADGate:
         min_speech_ms: float = 250.0,
         min_voiced_chunks: int = 6,
         echo_guard_ms: float = 220.0,
+        use_silero: bool = False,
+        silero_model_path: str | Path | None = None,
+        silero_auto_download: bool = False,
     ) -> None:
         self.min_threshold = float(threshold)
         self.debounce_chunks = max(1, int(debounce_chunks))
@@ -203,6 +279,7 @@ class EnergyVADGate:
         self._speech_rms_ema: float = 0.0
         self._consec_speech = 0
         self._consec_silence = 0
+        self.dynamic_silence_chunks: int | None = None
         self._bargein_win: deque[int] = deque(maxlen=self.bargein_chunks + 4)
         self.bargein_fired = False
         self.in_speech = False
@@ -225,6 +302,15 @@ class EnergyVADGate:
         self._utt_sb_ratios: list[float] = []
         self._utt_sb_flats: list[float] = []
         self._utt_zcrs: list[float] = []
+        self._utt_silero_probs: list[float] = []
+        self._silero: SileroOnnxScorer | None = (
+            SileroOnnxScorer(model_path=silero_model_path, auto_download=silero_auto_download)
+            if use_silero
+            else None
+        )
+        if self._silero is not None:
+            if not self._silero.load():
+                self._silero = None
 
         # Saved stats for the most recently ended utterance
         self.last_utterance_dur_ms: float = 0.0
@@ -326,6 +412,7 @@ class EnergyVADGate:
     def reset(self) -> None:
         self._consec_speech = 0
         self._consec_silence = 0
+        self.dynamic_silence_chunks = None
         self._bargein_win.clear()
         self.bargein_fired = False
         self.in_speech = False
@@ -339,6 +426,9 @@ class EnergyVADGate:
         self._utt_sb_ratios.clear()
         self._utt_sb_flats.clear()
         self._utt_zcrs.clear()
+        self._utt_silero_probs.clear()
+        if self._silero is not None:
+            self._silero.reset()
 
     def trailing_silence_ms(self) -> float:
         if not self.in_speech:
@@ -350,9 +440,26 @@ class EnergyVADGate:
         m = self.last_utterance_metrics or {}
         mean_sb = float(m.get("mean_sb_rms", 0.0) or 0.0)
         max_sb = float(m.get("max_sb_rms", 0.0) or 0.0)
-        # Reject distant background room chatter before STT even on the first utterance (before EMA warms up).
-        # Empirical headset boundary across all sessions: distant chatter <=0.0148 mean & <=0.0335 max.
-        if (mean_sb > 0.0 or max_sb > 0.0) and mean_sb < 0.018 and max_sb < 0.040:
+        start_th = float(m.get("start_thresh", self.min_threshold) or self.min_threshold)
+        noise_fl = float(m.get("noise_floor", self._noise_floor) or self._noise_floor)
+        sb_ratio = float(m.get("median_sb_ratio", 0.0) or 0.0)
+        sb_flat = float(m.get("median_sb_flat", 1.0) or 1.0)
+        sil_max = float(m.get("silero_max_prob", 0.0) or 0.0)
+        sil_voiced = int(m.get("silero_voiced_chunks", 0) or 0)
+        # When Silero ONNX confirms real human speech across >=8 frames (~256ms), trust it over
+        # brittle RMS/spectral-ratio floors so low-gain commands aren't dropped before STT.
+        if sil_max >= 0.85 and sil_voiced >= 8 and self.last_utterance_dur_ms >= self.min_speech_ms:
+            return True
+        # Allow sustained multi-word speech sitting cleanly above the room noise floor even at lower mic gain.
+        sustained_clear_speech = (
+            self.last_utterance_dur_ms >= 1000.0
+            and self.last_utterance_voiced_chunks >= 18
+            and mean_sb >= max(start_th * 1.8, noise_fl * 8.0)
+            and sb_ratio >= 0.55
+            and sb_flat <= 0.08
+        )
+        # Reject short distant background room chatter before STT even before EMA warms up.
+        if (mean_sb > 0.0 or max_sb > 0.0) and mean_sb < 0.018 and max_sb < 0.040 and not sustained_clear_speech:
             return False
         if (
             self.last_utterance_dur_ms >= self.min_speech_ms
@@ -361,10 +468,7 @@ class EnergyVADGate:
             return True
         # Rescue crisp, loud, clearly voiced monosyllables (e.g. "Yes", "No", "Stop", "Go")
         # whose active speech spans 160-249ms and sits far above ambient noise.
-        start_th = float(m.get("start_thresh", self.min_threshold) or self.min_threshold)
         ema = float(m.get("speech_rms_ema", 0.0) or 0.0)
-        sb_ratio = float(m.get("median_sb_ratio", 0.0) or 0.0)
-        sb_flat = float(m.get("median_sb_flat", 1.0) or 1.0)
         loud_floor = max(0.028, start_th * 2.0, ema * 0.50)
         return (
             self.last_utterance_dur_ms >= 160.0
@@ -410,10 +514,17 @@ class EnergyVADGate:
             and sb_flat <= 0.42
             and 0.01 <= zcr <= 0.48
         )
+        sil_prob = self._silero.score(chunk_f32) if self._silero is not None else -1.0
         guard_active = (not self.in_speech) and self.in_echo_guard(now_ns)
-        onset_active = (not guard_active) and (sb_rms >= eff_start_thresh) and onset_spec_ok
-        keep_active = (sb_rms >= keep_thresh) and keep_spec_ok
-        bargein_active = (sb_rms >= bargein_thresh) and onset_spec_ok
+        if sil_prob >= 0.0:
+            # Hybrid neural VAD + floor check: catches low-gain speech while ignoring silent hiss & non-speech clicks.
+            onset_active = (not guard_active) and sil_prob >= 0.50 and sb_rms >= max(self._noise_floor * 2.5, 0.0018)
+            keep_active = sil_prob >= 0.35 and sb_rms >= max(self._noise_floor * 1.8, 0.0012)
+            bargein_active = sil_prob >= 0.65 and sb_rms >= bargein_thresh
+        else:
+            onset_active = (not guard_active) and (sb_rms >= eff_start_thresh) and onset_spec_ok
+            keep_active = (sb_rms >= keep_thresh) and keep_spec_ok
+            bargein_active = (sb_rms >= bargein_thresh) and onset_spec_ok
 
         edge = ""
         if not self.in_speech:
@@ -427,6 +538,7 @@ class EnergyVADGate:
                     self._utt_sb_ratios.clear()
                     self._utt_sb_flats.clear()
                     self._utt_zcrs.clear()
+                    self._utt_silero_probs.clear()
                     self._bargein_win.clear()
                     self.bargein_fired = False
                 self._consec_speech += 1
@@ -437,6 +549,8 @@ class EnergyVADGate:
                 self._utt_sb_ratios.append(sb_ratio)
                 self._utt_sb_flats.append(sb_flat)
                 self._utt_zcrs.append(zcr)
+                if sil_prob >= 0.0:
+                    self._utt_silero_probs.append(sil_prob)
                 self.last_speech_sample = chunk_end_sample
                 self.last_speech_ns = now_ns
                 self._bargein_win.append(1 if bargein_active else 0)
@@ -466,6 +580,8 @@ class EnergyVADGate:
                 self._utt_sb_ratios.append(sb_ratio)
                 self._utt_sb_flats.append(sb_flat)
                 self._utt_zcrs.append(zcr)
+                if sil_prob >= 0.0:
+                    self._utt_silero_probs.append(sil_prob)
                 if onset_active:
                     self._utt_voiced_chunks += 1
             else:
@@ -478,7 +594,13 @@ class EnergyVADGate:
                     self.bargein_fired = True
                     edge = "bargein"
 
-            if self._consec_silence >= self.silence_chunks:
+            eff_silence = (
+                self.dynamic_silence_chunks
+                if self.dynamic_silence_chunks is not None
+                else self.silence_chunks
+            )
+            if self._consec_silence >= eff_silence:
+                self.dynamic_silence_chunks = None
                 sr_ms = 1000.0 / max(1, self.sample_rate)
                 self.last_utterance_dur_ms = round(
                     max(0.0, (self.last_speech_sample - self.speech_start_sample) * sr_ms), 1
@@ -505,6 +627,8 @@ class EnergyVADGate:
                     "median_sb_ratio": round(float(np.median(self._utt_sb_ratios)) if self._utt_sb_ratios else 0.0, 3),
                     "median_sb_flat": round(float(np.median(self._utt_sb_flats)) if self._utt_sb_flats else 0.0, 3),
                     "median_zcr": round(float(np.median(self._utt_zcrs)) if self._utt_zcrs else 0.0, 3),
+                    "silero_max_prob": round(max(self._utt_silero_probs, default=0.0), 3),
+                    "silero_voiced_chunks": sum(1 for p in self._utt_silero_probs if p >= 0.50),
                     "voiced_chunks": self._utt_voiced_chunks,
                     "total_chunks": self._utt_total_chunks,
                     "sample_endpoint_ms": self.last_utterance_endpoint_ms,
