@@ -183,7 +183,12 @@ def test_dashboard_and_studio_api_contracts(tmp_path: Path) -> None:
     app = create_dashboard_app(votes_path=votes_file)
     client = TestClient(app)
 
-    # Dashboard preserved endpoints + variant support
+    # Default dashboard route serves Version B ("Limestone & Wind-Shear")
+    r_default = client.get("/")
+    assert r_default.status_code == 200
+    assert 'data-variant="b"' in r_default.text
+
+    # Dashboard preserved endpoints + explicit variant switching
     for v in ("a", "b"):
         r = client.get(f"/?variant={v}&theme=light")
         assert r.status_code == 200

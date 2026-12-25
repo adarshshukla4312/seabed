@@ -434,7 +434,7 @@ def _render_studio_html(initial_item: str = "surface:hero") -> str:
         <div class="utility-grid">
           <a class="st-btn" href="/api/votes/export?format=json" target="_blank">Export JSON</a>
           <a class="st-btn" href="/api/votes/export?format=md" target="_blank">Export MD</a>
-          <a class="st-btn full-span" href="/?variant=a">Open Live Dashboard →</a>
+          <a class="st-btn full-span" href="/?variant=b">Open Live Dashboard (Version B) →</a>
         </div>
       </div>
     </aside>

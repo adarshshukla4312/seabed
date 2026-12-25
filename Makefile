@@ -1,7 +1,7 @@
 PYTHON := .venv/bin/python
 PYTEST := $(PYTHON) -m pytest
 
-.PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo version-status version-log version-bump
+.PHONY: setup audio test bench-dry-run bench analyze dashboard studio record-demo record-ab-gifs version-status version-log version-bump
 
 setup:
 	uv venv .venv --python 3.12
@@ -31,8 +31,14 @@ analyze:
 dashboard:
 	$(PYTHON) -m demo.web_dashboard
 
+studio:
+	$(PYTHON) -m demo.ab_studio
+
 record-demo:
 	$(PYTHON) -m demo.record_demo
+
+record-ab-gifs:
+	$(PYTHON) -m demo.record_ab_gifs
 
 version-status:
 	$(PYTHON) -m src.versioning status

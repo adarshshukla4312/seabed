@@ -38,7 +38,7 @@ def create_dashboard_app(votes_path: Path | None = None) -> FastAPI:
 
     @app.get("/", response_class=HTMLResponse)
     async def index(
-        variant: str = Query(default="a"),
+        variant: str = Query(default="b"),
         theme: str = Query(default="light"),
         scene: str = Query(default="S1"),
         reduced_motion: int = Query(default=0),
