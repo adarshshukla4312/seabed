@@ -1,0 +1,651 @@
+{
+  "meta": {
+    "schema_version": "1.0.0",
+    "product": "Seabed",
+    "variant": "a",
+    "codename": "Alabaster & Canopy Flare",
+    "archetype": "Warm Sunlit Editorial Atelier",
+    "tagline": "One breath ahead of your hands.",
+    "default_theme": "light",
+    "supports_themes": ["light", "dark"],
+    "kinetic_signature": "buoyant-canopy-flare"
+  },
+  "typography": {
+    "families": {
+      "display": "'Fraunces', Georgia, 'Times New Roman', serif",
+      "sans": "'Plus Jakarta Sans', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif",
+      "mono": "'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace"
+    },
+    "font_faces": [
+      {
+        "family": "Fraunces",
+        "role": "display",
+        "weight": 400,
+        "style": "normal",
+        "filename": "fraunces-latin-400-normal.woff2",
+        "url": "/design/fonts/fraunces-latin-400-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Fraunces",
+        "role": "display",
+        "weight": 400,
+        "style": "italic",
+        "filename": "fraunces-latin-400-italic.woff2",
+        "url": "/design/fonts/fraunces-latin-400-italic.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Fraunces",
+        "role": "display",
+        "weight": 500,
+        "style": "normal",
+        "filename": "fraunces-latin-500-normal.woff2",
+        "url": "/design/fonts/fraunces-latin-500-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Fraunces",
+        "role": "display",
+        "weight": 500,
+        "style": "italic",
+        "filename": "fraunces-latin-500-italic.woff2",
+        "url": "/design/fonts/fraunces-latin-500-italic.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Fraunces",
+        "role": "display",
+        "weight": 600,
+        "style": "normal",
+        "filename": "fraunces-latin-600-normal.woff2",
+        "url": "/design/fonts/fraunces-latin-600-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Fraunces",
+        "role": "display",
+        "weight": 600,
+        "style": "italic",
+        "filename": "fraunces-latin-600-italic.woff2",
+        "url": "/design/fonts/fraunces-latin-600-italic.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Plus Jakarta Sans",
+        "role": "sans",
+        "weight": 300,
+        "style": "normal",
+        "filename": "plus-jakarta-sans-latin-300-normal.woff2",
+        "url": "/design/fonts/plus-jakarta-sans-latin-300-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Plus Jakarta Sans",
+        "role": "sans",
+        "weight": 400,
+        "style": "normal",
+        "filename": "plus-jakarta-sans-latin-400-normal.woff2",
+        "url": "/design/fonts/plus-jakarta-sans-latin-400-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Plus Jakarta Sans",
+        "role": "sans",
+        "weight": 500,
+        "style": "normal",
+        "filename": "plus-jakarta-sans-latin-500-normal.woff2",
+        "url": "/design/fonts/plus-jakarta-sans-latin-500-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "Plus Jakarta Sans",
+        "role": "sans",
+        "weight": 600,
+        "style": "normal",
+        "filename": "plus-jakarta-sans-latin-600-normal.woff2",
+        "url": "/design/fonts/plus-jakarta-sans-latin-600-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "IBM Plex Mono",
+        "role": "mono",
+        "weight": 400,
+        "style": "normal",
+        "filename": "ibm-plex-mono-latin-400-normal.woff2",
+        "url": "/design/fonts/ibm-plex-mono-latin-400-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      },
+      {
+        "family": "IBM Plex Mono",
+        "role": "mono",
+        "weight": 500,
+        "style": "normal",
+        "filename": "ibm-plex-mono-latin-500-normal.woff2",
+        "url": "/design/fonts/ibm-plex-mono-latin-500-normal.woff2",
+        "format": "woff2",
+        "license": "OFL-1.1"
+      }
+    ],
+    "scale": {
+      "display": {
+        "family_role": "display",
+        "size": "clamp(2.75rem, 5vw, 4.5rem)",
+        "weight": 500,
+        "line_height": 1.08,
+        "letter_spacing": "-0.04em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "heading_lg": {
+        "family_role": "display",
+        "size": "clamp(2.1rem, 3.6vw, 3.5rem)",
+        "weight": 500,
+        "line_height": 1.12,
+        "letter_spacing": "-0.035em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "heading_md": {
+        "family_role": "display",
+        "size": "clamp(1.5rem, 2.4vw, 2.35rem)",
+        "weight": 500,
+        "line_height": 1.18,
+        "letter_spacing": "-0.028em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "heading_sm": {
+        "family_role": "display",
+        "size": "1.375rem",
+        "weight": 500,
+        "line_height": 1.3,
+        "letter_spacing": "-0.02em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "lead": {
+        "family_role": "sans",
+        "size": "1.3125rem",
+        "weight": 300,
+        "line_height": 1.5,
+        "letter_spacing": "-0.015em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "body": {
+        "family_role": "sans",
+        "size": "1rem",
+        "weight": 400,
+        "line_height": 1.65,
+        "letter_spacing": "-0.008em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "body_sm": {
+        "family_role": "sans",
+        "size": "0.875rem",
+        "weight": 400,
+        "line_height": 1.55,
+        "letter_spacing": "-0.004em",
+        "text_transform": "none",
+        "font_variant_numeric": "normal"
+      },
+      "eyebrow": {
+        "family_role": "mono",
+        "size": "0.75rem",
+        "weight": 500,
+        "line_height": 1.4,
+        "letter_spacing": "0.14em",
+        "text_transform": "uppercase",
+        "font_variant_numeric": "tabular-nums"
+      },
+      "telemetry": {
+        "family_role": "mono",
+        "size": "0.8125rem",
+        "weight": 400,
+        "line_height": 1.4,
+        "letter_spacing": "0em",
+        "text_transform": "none",
+        "font_variant_numeric": "tabular-nums"
+      },
+      "key_chip": {
+        "family_role": "mono",
+        "size": "0.6875rem",
+        "weight": 500,
+        "line_height": 1.0,
+        "letter_spacing": "-0.01em",
+        "text_transform": "none",
+        "font_variant_numeric": "tabular-nums"
+      }
+    },
+    "prose_max_ch": 58,
+    "tabular_nums": true
+  },
+  "palette": {
+    "light": {
+      "ground": "#FAF6EE",
+      "rail": "#F1EAE0",
+      "canvas": "#FFFDF9",
+      "elevated": "#F6F0E6",
+      "well": "#EAE1D5",
+      "surface_invert": "#211C18",
+      "on_invert": "#FAF6EE",
+      "ink_primary": "#1C1917",
+      "ink_secondary": "#524C46",
+      "ink_muted": "#625B54",
+      "ink_eyebrow": "#645D56",
+      "border_subtle": "#DDD3C5",
+      "border_default": "#82786C",
+      "border_strong": "#61584F",
+      "focus_ring": "#A14023",
+      "accent_primary": "#A14023",
+      "on_accent_primary": "#FFFDF9",
+      "tint_primary": "#F8E8DF",
+      "accent_secondary": "#34546C",
+      "on_accent_secondary": "#FFFDF9",
+      "tint_secondary": "#E4EDF4",
+      "accent_success": "#295D4D",
+      "on_accent_success": "#FFFDF9",
+      "tint_success": "#E2F0EA",
+      "accent_warning": "#7F5310",
+      "on_accent_warning": "#FFFDF9",
+      "tint_warning": "#F7ECD8",
+      "accent_danger": "#9E2D31",
+      "on_accent_danger": "#FFFDF9",
+      "tint_danger": "#F9E5E5",
+      "key_top": "#F4EDE2",
+      "key_bottom": "#FFFDF9",
+      "key_border": "#82786C",
+      "key_ledge": "#746A5F",
+      "key_fg": "#1C1917"
+    },
+    "dark": {
+      "ground": "#161311",
+      "rail": "#1F1B18",
+      "canvas": "#1B1714",
+      "elevated": "#27221E",
+      "well": "#120F0D",
+      "surface_invert": "#F6F1E7",
+      "on_invert": "#1C1917",
+      "ink_primary": "#F6F1E7",
+      "ink_secondary": "#C9C0B5",
+      "ink_muted": "#A99F94",
+      "ink_eyebrow": "#AEA498",
+      "border_subtle": "#332D27",
+      "border_default": "#83796F",
+      "border_strong": "#A4998E",
+      "focus_ring": "#EC997C",
+      "accent_primary": "#EC997C",
+      "on_accent_primary": "#1C1410",
+      "tint_primary": "#38241D",
+      "accent_secondary": "#97B9D4",
+      "on_accent_secondary": "#121A21",
+      "tint_secondary": "#1F2B35",
+      "accent_success": "#7FCAB3",
+      "on_accent_success": "#10211B",
+      "tint_success": "#1C3029",
+      "accent_warning": "#E8BD6F",
+      "on_accent_warning": "#211708",
+      "tint_warning": "#342815",
+      "accent_danger": "#F28E91",
+      "on_accent_danger": "#261012",
+      "tint_danger": "#391E20",
+      "key_top": "#2D2722",
+      "key_bottom": "#211C18",
+      "key_border": "#83796F",
+      "key_ledge": "#988E82",
+      "key_fg": "#F6F1E7"
+    },
+    "states": {
+      "LISTENING": {
+        "light": {
+          "accent": "#295D4D",
+          "fg": "#295D4D",
+          "bg_tint": "#E2F0EA",
+          "border": "#295D4D"
+        },
+        "dark": {
+          "accent": "#7FCAB3",
+          "fg": "#7FCAB3",
+          "bg_tint": "#1C3029",
+          "border": "#7FCAB3"
+        }
+      },
+      "HEARING": {
+        "light": {
+          "accent": "#A14023",
+          "fg": "#A14023",
+          "bg_tint": "#F8E8DF",
+          "border": "#A14023"
+        },
+        "dark": {
+          "accent": "#EC997C",
+          "fg": "#EC997C",
+          "bg_tint": "#38241D",
+          "border": "#EC997C"
+        }
+      },
+      "THINKING": {
+        "light": {
+          "accent": "#34546C",
+          "fg": "#34546C",
+          "bg_tint": "#E4EDF4",
+          "border": "#34546C"
+        },
+        "dark": {
+          "accent": "#97B9D4",
+          "fg": "#97B9D4",
+          "bg_tint": "#1F2B35",
+          "border": "#97B9D4"
+        }
+      },
+      "ACTING": {
+        "light": {
+          "accent": "#7F5310",
+          "fg": "#7F5310",
+          "bg_tint": "#F7ECD8",
+          "border": "#7F5310"
+        },
+        "dark": {
+          "accent": "#E8BD6F",
+          "fg": "#E8BD6F",
+          "bg_tint": "#342815",
+          "border": "#E8BD6F"
+        }
+      },
+      "ABORTED": {
+        "light": {
+          "accent": "#9E2D31",
+          "fg": "#9E2D31",
+          "bg_tint": "#F9E5E5",
+          "border": "#9E2D31"
+        },
+        "dark": {
+          "accent": "#F28E91",
+          "fg": "#F28E91",
+          "bg_tint": "#391E20",
+          "border": "#F28E91"
+        }
+      },
+      "MUTED": {
+        "light": {
+          "accent": "#615A53",
+          "fg": "#615A53",
+          "bg_tint": "#ECE5DA",
+          "border": "#615A53"
+        },
+        "dark": {
+          "accent": "#ADA398",
+          "fg": "#ADA398",
+          "bg_tint": "#2A2520",
+          "border": "#ADA398"
+        }
+      },
+      "ERROR": {
+        "light": {
+          "accent": "#963A14",
+          "fg": "#963A14",
+          "bg_tint": "#F8E6DC",
+          "border": "#963A14"
+        },
+        "dark": {
+          "accent": "#F0A27A",
+          "fg": "#F0A27A",
+          "bg_tint": "#3A2318",
+          "border": "#F0A27A"
+        }
+      }
+    }
+  },
+  "surfaces": {
+    "grain": {
+      "type": "fractalNoise",
+      "base_frequency": 0.9,
+      "num_octaves": 2,
+      "stitch_tiles": "stitch",
+      "alpha_matrix": 0.55,
+      "opacity_light": 0.055,
+      "opacity_dark": 0.048,
+      "tile_size_px": 160,
+      "blend_mode_light": "multiply",
+      "blend_mode_dark": "soft-light",
+      "svg_data_uri": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E",
+      "svg_data_uri_dark": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.96 0 0 0 0 0.94 0 0 0 0 0.90 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"
+    },
+    "gradients": {
+      "light": {
+        "hero": "radial-gradient(110% 85% at 14% 8%, #F5E6D6 0%, rgba(245,230,214,0) 56%), radial-gradient(95% 80% at 88% 18%, #E2ECE5 0%, rgba(226,236,229,0) 58%), radial-gradient(90% 75% at 52% 96%, #EDF1F4 0%, rgba(237,241,244,0) 62%), linear-gradient(180deg, #FAF6EE 0%, #F5EFE5 100%)",
+        "chrome_rail": "linear-gradient(168deg, #F5EDE2 0%, #F1EAE0 52%, #EBE2D6 100%)",
+        "card_wash": "linear-gradient(142deg, #FFFDF9 0%, #FAF4EA 60%, #F2EAE0 100%)",
+        "accent_band": "linear-gradient(125deg, #F8E8DF 0%, #F7ECD8 48%, #E2F0EA 100%)"
+      },
+      "dark": {
+        "hero": "radial-gradient(110% 85% at 16% 10%, #291C17 0%, rgba(41,28,23,0) 58%), radial-gradient(95% 80% at 86% 20%, #1A2220 0%, rgba(26,34,32,0) 58%), radial-gradient(85% 70% at 50% 95%, #211A16 0%, rgba(33,26,22,0) 64%), linear-gradient(180deg, #161311 0%, #1B1714 100%)",
+        "chrome_rail": "linear-gradient(168deg, #231E1A 0%, #1F1B18 55%, #1A1613 100%)",
+        "card_wash": "linear-gradient(142deg, #27221E 0%, #211C18 62%, #1C1815 100%)",
+        "accent_band": "linear-gradient(125deg, #2A1D18 0%, #272016 50%, #192621 100%)"
+      }
+    },
+    "frosted": {
+      "light": {
+        "bg": "rgba(255, 253, 249, 0.78)",
+        "blur_px": 20,
+        "saturate": 1.5,
+        "specular_lip": "inset 0 1px 0 rgba(255, 253, 249, 0.75)"
+      },
+      "dark": {
+        "bg": "rgba(31, 27, 24, 0.78)",
+        "blur_px": 20,
+        "saturate": 1.45,
+        "specular_lip": "inset 0 1px 0 rgba(246, 241, 231, 0.14)"
+      }
+    }
+  },
+  "elevation": {
+    "none": "none",
+    "hairline": "0 0 0 0.5px rgba(38, 28, 20, 0.08)",
+    "inset_canvas_light": "0 0 0 0.5px rgba(38, 28, 20, 0.09), 0 2px 10px rgba(38, 28, 20, 0.06)",
+    "inset_canvas_dark": "0 0 0 0.5px rgba(246, 241, 231, 0.09), 0 4px 16px rgba(0, 0, 0, 0.34)",
+    "floating_pill_light": "0 10px 28px rgba(38, 28, 20, 0.10), 0 0 0 0.5px rgba(38, 28, 20, 0.08)",
+    "floating_pill_dark": "0 12px 30px rgba(0, 0, 0, 0.42), 0 0 0 0.5px rgba(246, 241, 231, 0.12)",
+    "modal": "0 20px 48px rgba(38, 28, 20, 0.16)",
+    "key_chip_light": "inset 0 2px 2px rgba(255, 253, 249, 0.9), 0 2px 0 #746A5F",
+    "key_chip_dark": "inset 0 1px 1px rgba(246, 241, 231, 0.12), 0 2px 0 #988E82"
+  },
+  "borders": {
+    "hairline_px": 0.75,
+    "default_px": 1,
+    "emphasis_px": 1.5,
+    "focus_px": 2,
+    "focus_offset_px": 2,
+    "style": "solid"
+  },
+  "radii": {
+    "none": 0,
+    "key_chip": 6,
+    "sm": 8,
+    "md": 14,
+    "lg": 20,
+    "inset_canvas": 12,
+    "frame": 32,
+    "pill": 9999
+  },
+  "spacing": {
+    "xxs": 4,
+    "xs": 8,
+    "sm": 16,
+    "md": 24,
+    "lg": 36,
+    "xl": 64,
+    "xxl": 96,
+    "section": 112,
+    "shell_pad": 10,
+    "sidebar_w": 248,
+    "content_max_w": 1080,
+    "prose_max_w": 560
+  },
+  "iconography": {
+    "stroke_width_px": 1.5,
+    "linecap": "round",
+    "linejoin": "round",
+    "optical_grid_px": 20,
+    "sizes_px": [16, 20, 24],
+    "style": "organic-humanist-line"
+  },
+  "motion": {
+    "curves": {
+      "primary_settle": "cubic-bezier(0.16, 1, 0.3, 1)",
+      "spring_settle": "cubic-bezier(0.24, 1.12, 0.38, 1)",
+      "shear_abort": "cubic-bezier(0.18, 0.94, 0.32, 1)",
+      "ambient_drift": "cubic-bezier(0.45, 0.05, 0.55, 0.95)",
+      "exit": "cubic-bezier(0.4, 0, 1, 1)"
+    },
+    "durations_ms": {
+      "micro": 140,
+      "fast": 220,
+      "base": 340,
+      "flare": 460,
+      "drift_cycle": 3600
+    },
+    "interruptible": true,
+    "gpu_properties": ["transform", "opacity"],
+    "reduced_motion": {
+      "transition_ms": 0,
+      "opacity_fade_ms": 60,
+      "disable_transforms": true,
+      "disable_continuous_loops": true,
+      "preserve_state_indicators": true
+    }
+  },
+  "hud": {
+    "mode": "light",
+    "pill_bg": "#F9F4EB",
+    "pill_border": "#82786C",
+    "pill_divider": "#82786C",
+    "text_primary": "#1C1917",
+    "text_secondary": "#524C46",
+    "text_muted": "#625B54",
+    "waveform_muted": "#726A62",
+    "input_bg": "#FFFDF9",
+    "input_fg": "#1C1917",
+    "input_border": "#82786C",
+    "input_focus": "#A14023",
+    "btn_mic": {
+      "bg": "#EEE6D9",
+      "border": "#7B7166",
+      "fg": "#1C1917"
+    },
+    "btn_mic_muted": {
+      "bg": "#F8E3E2",
+      "border": "#9E2D31",
+      "fg": "#8B2226"
+    },
+    "btn_settings": {
+      "bg": "#EEE6D9",
+      "border": "#7B7166",
+      "fg": "#1C1917"
+    },
+    "btn_stop": {
+      "bg": "#9E2D31",
+      "border": "#701C20",
+      "fg": "#FFFDF9"
+    },
+    "btn_close": {
+      "bg": "#EEE6D9",
+      "border": "#7B7166",
+      "fg": "#1C1917"
+    },
+    "states": {
+      "LISTENING": {
+        "accent": "#295D4D",
+        "badge_fg": "#245445",
+        "dot": "#295D4D",
+        "aura": "#3F7866"
+      },
+      "HEARING": {
+        "accent": "#A14023",
+        "badge_fg": "#943A1F",
+        "dot": "#A14023",
+        "aura": "#BA5536"
+      },
+      "THINKING": {
+        "accent": "#34546C",
+        "badge_fg": "#2E4B61",
+        "dot": "#34546C",
+        "aura": "#4A6E8A"
+      },
+      "ACTING": {
+        "accent": "#7F5310",
+        "badge_fg": "#734B0D",
+        "dot": "#7F5310",
+        "aura": "#9A691E"
+      },
+      "ABORTED": {
+        "accent": "#9E2D31",
+        "badge_fg": "#8E2529",
+        "dot": "#9E2D31",
+        "aura": "#B84246"
+      },
+      "MUTED": {
+        "accent": "#615A53",
+        "badge_fg": "#59524B",
+        "dot": "#615A53",
+        "aura": "#7D746B"
+      },
+      "ERROR": {
+        "accent": "#963A14",
+        "badge_fg": "#883411",
+        "dot": "#963A14",
+        "aura": "#B34E25"
+      }
+    },
+    "overlay": {
+      "target_bracket": "#FFFDF9",
+      "target_label_bg": "#F9F4EB",
+      "target_label_fg": "#1C1917",
+      "cursor_fill": "#A14023",
+      "cursor_stroke": "#FFFDF9",
+      "cursor_label_bg": "#F9F4EB",
+      "cursor_label_fg": "#1C1917",
+      "ripple_inner": "#FFFDF9",
+      "ripple_outer": "#295D4D",
+      "response_bg": "#F9F4EB",
+      "response_fg": "#1C1917",
+      "response_kinds": {
+        "ASK": "#7F5310",
+        "STOP": "#9E2D31",
+        "SAY": "#295D4D"
+      },
+      "toast_bg": "#F9F4EB",
+      "toast_fg": "#1C1917",
+      "toast_border": "#295D4D"
+    },
+    "settings": {
+      "bg": "#FAF6EE",
+      "fg": "#1C1917",
+      "fg_muted": "#5C554E",
+      "label_fg": "#38332E",
+      "entry_bg": "#FFFDF9",
+      "entry_fg": "#1C1917",
+      "entry_border": "#82786C",
+      "entry_cursor": "#A14023",
+      "primary_btn_bg": "#A14023",
+      "primary_btn_fg": "#FFFDF9",
+      "secondary_btn_bg": "#EAE1D5",
+      "secondary_btn_fg": "#1C1917",
+      "secondary_btn_border": "#7B7166"
+    }
+  }
+}
