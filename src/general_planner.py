@@ -53,28 +53,28 @@ from src.os_tools import (
 )
 
 SYSTEM_PROMPT_GENERAL = (
-    "Seabed Win11 DSL (no markdown; ONE cmd/line — never put NEXT/DONE inline with an action):\n"
+    "Seabed Win11 DSL (no markdown; ONE cmd per line — NEVER put NEXT or DONE on the same line as an action, and NEVER write `+ DONE`):\n"
     "C #<id> click UI (`[#id] role@x,y 'name'`, 0..99) | D #<id> dbl-click | R #<id> right-click\n"
     "T <text> type (1 line; use \\n for newline, ex: T A\\nB — never bare prose lines) | K <combo> [n<=12] press/repeat key n TIMES (not secs)\n"
     "S <dy> scroll (+down/-up 480; never time-seek) | W <ms<=500>\n"
-    "L <app_or_url> exact Apps: name or https:// URL\n"
+    "L <app_or_url> exact Installed Apps name or https:// URL\n"
     "READ (no args) read screen text -> next (use directly when doc=yes, content=0 to summarize/read — never click a tab!) | CLIP <text> copy (1 line; ex: CLIP Title\\nPara) | GETCLIP read clipboard -> next\n"
-    "WIN list windows -> next | FOCUS <title_or_exe> focus window\n"
+    "WIN list windows -> next | FOCUS <title_or_exe> focus window | WINOP minimize|maximize|restore [title_or_exe] window state\n"
     "CALC <expr> math -> next | SH <cmd> safe PowerShell -> next\n"
-    "SAY <msg> brief answer (pair w/ DONE or NEXT on own line) | ASK <q> pause & ask user\n"
+    "SAY <msg> brief answer (put DONE or NEXT on the next line) | ASK <q> pause & ask user\n"
     "LOOK sole line for screenshot (missing visual target, or absolute time with no sld/prg)\n"
     "NEXT continue multi-step (own line) | STOP abort active task only (never close a tab/window for 'stop'; dialogs: Cancel/K esc)\n"
-    "QUIT exit Seabed assistant itself (NOT in Open:; NEVER K alt+f4 to close Seabed!) | IGNORE ambient chatter | DONE only when ENTIRE goal is satisfied\n"
+    "QUIT exit Seabed assistant itself (NOT in Open:; NEVER FOCUS a folder named 'seabed' or K alt+f4 to close Seabed!) | IGNORE ambient chatter | DONE only when ENTIRE goal is satisfied\n"
     "Rules:\n"
-    "- Never click Chrome: Min/Max/Restore/Close, invent ctrl+<num> tab keys when content=0 -> LOOK alone, or spam raw C <x> <y>.\n"
+    "- Never click Chrome: Min/Max/Restore/Close (use WINOP minimize|maximize|restore, K ctrl+w, or K alt+f4), invent ctrl+<num> tab keys when content=0 -> LOOK alone, or spam raw C <x> <y>.\n"
     "- Ordinals (1st/2nd/nth): count ONLY matching items in UI:.\n"
     "- Never hallucinate keys/secrets/numbers/URLs for CLIP/T/SAY; use visible UI:/Notes:/clipboard only. Redact secrets in SAY.\n"
-    "- Bare app/site -> ONLY `L <name_or_url>` then `DONE`. Single-step cmd (incl. 1 key press or 1 scroll `S 480`) -> action + DONE. Multi-step -> step + NEXT. After Create/Save/Close-confirm dialog (`Done`/`OK`/`Close all`) -> click + DONE.\n"
+    "- Bare app/site -> ONLY `L <name_or_url>` then `DONE` on the next line. Single-step cmd (incl. 1 key press, 1 WINOP, or 1 scroll `S 480`) -> action then `DONE` on the next line. Multi-step -> step then `NEXT` on the next line. After Create/Save/Close-confirm dialog (`Done`/`OK`/`Close all`) -> click then `DONE` on the next line.\n"
     "- Switch window -> if target is in Open:, emit FOCUS <title_or_exe> directly (NEVER L <app> for an already-open window!). Never relaunch an open URL; if guessed URL fails, `L https://www.google.com/search?q=<q>` or ASK.\n"
-    "- Pending question:/Active goal:/Notes: stay active even if another app has focus. Short replies ('yes'/'no'/'not right now') answer Pending question: — emit `SAY Okay...` + DONE (or act) instead of IGNORE.\n"
-    "- Copy/paste page text: use `READ` first (never click address bar before K ctrl+a/ctrl+c!). Verify [CLIPBOARD] after ctrl+c; paste with K ctrl+v instead of re-typing long text. Ask confirmations with ASK (never SAY ...?). If Steps done already gave the answer -> DONE.\n"
-    "- Seek math: n=PRESS COUNT (l/j=10s, right/left=5s; +60s -> K l 6). Close tab -> K ctrl+w + DONE; close active app window -> K alt+f4 + DONE (only when user names that window/app, not Seabed).\n"
-    "- Avoid repeating clicks, scrolls, or READ on unchanged/mismatched text."
+    "- Pending question:/Active goal:/Notes: stay active even if another app has focus. Short replies ('yes'/'no'/'not right now') answer Pending question: — emit `SAY Okay...` then `DONE` (or act) instead of IGNORE.\n"
+    "- Copy/paste page text: use `READ` first (never click address bar before K ctrl+a/ctrl+c!). Verify [CLIPBOARD] after CLIP/ctrl+c; paste with K ctrl+v once (never double-paste!) instead of re-typing long text. Ask confirmations with ASK (never SAY ...?). If Steps done already gave the answer -> DONE.\n"
+    "- Seek math: n=PRESS COUNT (l/j=10s, right/left=5s; +60s -> K l 6). Close tab -> K ctrl+w then DONE; close active app window -> K alt+f4 then DONE (only when user names that window/app, not Seabed).\n"
+    "- Avoid repeating clicks, scrolls, pastes, or READ on unchanged/mismatched text."
 )
 
 SYSTEM_PROMPT_SOM_VISION = (
@@ -84,10 +84,10 @@ SYSTEM_PROMPT_SOM_VISION = (
     "Fallback `C <x> <y>` (0..1000) ONLY if no tag covers the target.\n"
     "NEVER click Chrome: (Minimize/Restore/Close/tabs) during a modal/dialog, or destructive buttons (Revoke/Delete/Remove/Cancel) unless explicitly asked. "
     "Do NOT click the address/search bar before K ctrl+a/ctrl+c when you want page content — use READ and verify the [CLIPBOARD] note.\n"
-    "Use WIN then FOCUS <title_or_exe> to switch to another open window (never say another app is unreachable just because it is not in this screenshot).\n"
+    "Use WIN then FOCUS <title_or_exe> to switch to another open window, or WINOP minimize|maximize|restore [title] for window state.\n"
     "For questions (what/how/why/status), answer accurately from what is ACTUALLY visible via `SAY <msg>` then `DONE` instead of clicking buttons. Ask user confirmation via `ASK <q>` (never `SAY ...?`). If Steps done already shows you gave that answer, emit `DONE`.\n"
     "For multi-step goals, emit the next step then `NEXT` on its own line (do NOT stop early with bare C #<id> when more steps remain! Do NOT emit NEXT after clicking Done/Create/Save on a single-item task — emit DONE).\n"
-    "Also: T <text>, K <combo> [n<=12], S <dy>, L <app_or_url>, READ, CLIP <text>, GETCLIP, WIN, FOCUS <title>, CALC <expr>, SH <cmd>, SAY <msg>, ASK <q>, NEXT, STOP, QUIT, IGNORE, DONE.\n"
+    "Also: T <text>, K <combo> [n<=12], S <dy>, L <app_or_url>, READ, CLIP <text>, GETCLIP, WIN, FOCUS <title>, WINOP minimize|maximize|restore [title], CALC <expr>, SH <cmd>, SAY <msg>, ASK <q>, NEXT, STOP, QUIT, IGNORE, DONE.\n"
     "Output DSL only."
 )
 
@@ -603,6 +603,9 @@ def _summarize_action(act: ParsedAction, label: str = "") -> str:
         return "Listed open windows"
     if act.kind == "focus":
         return f"Focused {label or act.text}"[:36]
+    if act.kind == "win_op":
+        verb = {"minimize": "Minimized", "maximize": "Maximized", "restore": "Restored"}.get(act.key, act.key.title())
+        return f"{verb} {label or act.text or 'window'}"[:36]
     if act.kind == "calc":
         return f"Calc {act.text[:24]}"
     if act.kind == "shell":
@@ -649,6 +652,8 @@ class GeneralPlanner:
         self._speech_pause_ev.set()
         self._element_ranker: Callable[[str, OSStateSnapshot, int], list[int]] | None = None
         self._open_win_cache: tuple[float, str] = (0.0, "")
+        self._static_sys_cache: tuple[tuple[str, ...], str] = ((), "")
+        self._pending_gate_hint: str = ""
         self.last_attempt_provider: str = ""
         self.last_attempt_model: str = ""
 
@@ -987,8 +992,26 @@ class GeneralPlanner:
         self._open_win_cache = (now, line)
         return line
 
-    def _build_prompt(self, snap: OSStateSnapshot, instruction: str, task: TaskState | None = None) -> str:
-        installed = self.app_index.installed_names(max_items=36)
+    def _semantic_system_prompt(self) -> str:
+        """Return byte-stable system prompt with session-static Installed Apps pinned ahead of volatile state."""
+        installed = tuple(self.app_index.installed_names(max_items=36))
+        cached_apps, cached_prompt = self._static_sys_cache
+        if cached_prompt and cached_apps == installed:
+            return cached_prompt
+        if installed:
+            prompt = f"{SYSTEM_PROMPT_GENERAL}\nInstalled Apps: {', '.join(installed)}"
+        else:
+            prompt = SYSTEM_PROMPT_GENERAL
+        self._static_sys_cache = (installed, prompt)
+        return prompt
+
+    def _build_prompt(
+        self,
+        snap: OSStateSnapshot,
+        instruction: str,
+        task: TaskState | None = None,
+        gate_hint: str = "",
+    ) -> str:
         prompt_snap = snap
         max_els = 32
         if self._element_ranker is not None and len(snap.elements) > 14 and not is_modal_elements(snap.elements):
@@ -1003,7 +1026,7 @@ class GeneralPlanner:
             except Exception:
                 prompt_snap = snap
         base = prompt_snap.format_for_prompt(
-            installed,
+            installed_apps=[],
             recent_actions=self.agent.client._action_history,
             max_elements=max_els,
         )
@@ -1018,13 +1041,23 @@ class GeneralPlanner:
             ctx = task.format_context()
             if ctx:
                 parts.append(ctx)
+        hint_line = (gate_hint or self._pending_gate_hint or "").strip()
+        if hint_line and (task is None or task.step <= 1):
+            parts.append(f"Control hint: {hint_line}")
         parts.append(f"Cmd: {instruction}")
         return "\n\n".join(parts)
 
-    async def _smart_settle(self, settle_s: float, prev_title: str, launched_url: bool) -> tuple[OSStateSnapshot | None, float, float]:
-        """Adaptive settle: after URL/app launch, poll until transient title ('Untitled'/'New Tab') finishes loading."""
+    async def _smart_settle(
+        self,
+        settle_s: float,
+        prev_title: str,
+        launched_url: bool,
+        prev_hwnd: int = 0,
+        launched_app: bool = False,
+    ) -> tuple[OSStateSnapshot | None, float, float]:
+        """Adaptive settle: wait for focus transfer on app launch or content hydration on URL launch."""
         t_s0 = time.perf_counter_ns()
-        if not launched_url and settle_s < 0.6:
+        if not launched_url and not launched_app and settle_s < 0.6:
             await asyncio.sleep(settle_s)
             settle_ms = (time.perf_counter_ns() - t_s0) / 1_000_000.0
             t_o0 = time.perf_counter_ns()
@@ -1035,9 +1068,9 @@ class GeneralPlanner:
             obs_ms = (time.perf_counter_ns() - t_o0) / 1_000_000.0
             return cur, settle_ms, obs_ms
 
-        max_wait_s = 3.5 if launched_url else max(0.7, settle_s)
+        max_wait_s = 3.5 if launched_url else (1.8 if launched_app else max(0.7, settle_s))
         deadline = time.monotonic() + max_wait_s
-        await asyncio.sleep(min(0.45, settle_s))
+        await asyncio.sleep(min(0.45, settle_s) if not launched_app else min(0.35, max(0.18, settle_s)))
         cur: OSStateSnapshot | None = None
         obs_ms = 0.0
         while True:
@@ -1048,10 +1081,19 @@ class GeneralPlanner:
                 cur = None
             obs_ms += (time.perf_counter_ns() - t_o0) / 1_000_000.0
             title = _snap_title(cur)
+            cur_hwnd = int(getattr(cur, "hwnd", 0) or 0)
             _el_n, content_n = _snap_counts(cur)
             if launched_url:
                 # SPAs update <title> before body hydrates; require real content elements before finishing settle.
                 loaded = bool(cur is not None and not _is_transient_window_title(title) and content_n >= 4)
+            elif launched_app:
+                # Never finish settle while the previous window (e.g. Brave with content>=4) still holds focus.
+                # Once a newly launched app takes foreground focus (e.g. 'Untitled - Notepad'), it is ready immediately
+                # unless its title is empty or literally 'Loading...'.
+                t_low = title.strip().lower()
+                app_loading = (not t_low) or t_low in ("loading", "loading...") or t_low.startswith("loading...")
+                switched = bool((prev_hwnd and cur_hwnd and cur_hwnd != prev_hwnd) or (title and title != prev_title))
+                loaded = bool(cur is not None and switched and not app_loading)
             else:
                 loaded = bool(
                     cur is not None
@@ -1060,7 +1102,7 @@ class GeneralPlanner:
                 )
             if loaded or time.monotonic() >= deadline:
                 break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.20 if launched_app else 0.25)
         total_ms = (time.perf_counter_ns() - t_s0) / 1_000_000.0
         return cur, max(0.0, total_ms - obs_ms), obs_ms
 
@@ -1269,7 +1311,7 @@ class GeneralPlanner:
             outcome.first_cmd_ns = time.perf_counter_ns()
 
         # Observation / OS tool commands
-        if act.kind in _OBS_KINDS or act.kind in ("clip", "focus"):
+        if act.kind in _OBS_KINDS or act.kind in ("clip", "focus", "win_op"):
             t_e0 = time.perf_counter_ns()
             is_dry = self._is_dry_run(dry_run)
             if act.kind == "read":
@@ -1357,6 +1399,8 @@ class GeneralPlanner:
                         outcome.actions_executed += 1
                         outcome.action_statuses.append("done")
                         task.add_history(f"CLIP ({len(act.text)} chars)")
+                        task.add_milestone("Copied to clipboard")
+                        _note("CLIPBOARD", f"Updated clipboard ({len(act.text)} chars): {act.text[:160]}")
                     else:
                         outcome.last_err = err
                         outcome.action_statuses.append("failed")
@@ -1432,6 +1476,36 @@ class GeneralPlanner:
                             outcome.action_statuses.append("failed")
                             _note("FOCUS_ERR", err)
                 outcome.step_actions.append(f"FOCUS {act.text[:18]}")
+            elif act.kind == "win_op":
+                if is_dry:
+                    task.add_history(f"[DRY-RUN] WINOP {act.key} {act.text[:20]}".strip())
+                    outcome.actions_executed += 1
+                    outcome.action_statuses.append("dry_run")
+                    outcome.settle_s = max(outcome.settle_s, 0.25)
+                else:
+                    import src.os_state as _os_state
+
+                    await self._wait_if_paused()
+                    winop_fn = getattr(_os_state, "window_state_op", None)
+                    if winop_fn is None:
+                        outcome.last_err = "window_state_op unavailable"
+                        outcome.action_statuses.append("unsupported")
+                    else:
+                        ok, matched, err = await asyncio.to_thread(winop_fn, act.key, act.text, self.skip_pids)
+                        if ok:
+                            outcome.actions_executed += 1
+                            outcome.action_statuses.append("done")
+                            outcome.settle_s = max(outcome.settle_s, 0.25)
+                            summ_w = _summarize_action(act, matched)
+                            task.add_history(f"WINOP {act.key} {matched[:24]}")
+                            task.add_milestone(summ_w)
+                            if not outcome.first_summary:
+                                outcome.first_summary = summ_w
+                        else:
+                            outcome.last_err = err
+                            outcome.action_statuses.append("failed")
+                            _note("WINOP_ERR", err)
+                outcome.step_actions.append(f"WINOP {act.key}")
             elif act.kind == "calc":
                 if _is_placeholder_arg(act.text):
                     outcome.saw_next = True
@@ -1833,7 +1907,7 @@ class GeneralPlanner:
             t_req_ns = time.perf_counter_ns()
             try:
                 async for delta in client.stream_text_fast(
-                    SYSTEM_PROMPT_GENERAL,
+                    self._semantic_system_prompt(),
                     user_prompt,
                     metrics,
                     max_tokens=max(96, int(self.agent.ablation.max_tokens)),
@@ -2460,7 +2534,7 @@ class GeneralPlanner:
 
                 spec_client = await self._get_client(spec.provider, spec.model, spec_re)
                 async for delta in spec_client.stream_text_fast(
-                    SYSTEM_PROMPT_GENERAL,
+                    self._semantic_system_prompt(),
                     user_prompt,
                     spec.metrics,
                     max_tokens=max(96, int(self.agent.ablation.max_tokens)),
@@ -2539,8 +2613,36 @@ class GeneralPlanner:
         t_speech_end_ns: int | None = None,
         t_vad_end_ns: int | None = None,
         dry_run: bool = False,
+        gate_hint: str = "",
     ) -> PlanResult:
+        self._pending_gate_hint = gate_hint or ""
         t_commit_ns = time.perf_counter_ns()
+        try:
+            return await self._commit_or_replan_inner(
+                spec,
+                final_instruction,
+                idx,
+                stt_ms=stt_ms,
+                t_speech_end_ns=t_speech_end_ns,
+                t_vad_end_ns=t_vad_end_ns,
+                dry_run=dry_run,
+                t_commit_ns=t_commit_ns,
+            )
+        finally:
+            self._pending_gate_hint = ""
+
+    async def _commit_or_replan_inner(
+        self,
+        spec: SpeculativePlan | None,
+        final_instruction: str,
+        idx: int,
+        stt_ms: float = 0.0,
+        t_speech_end_ns: int | None = None,
+        t_vad_end_ns: int | None = None,
+        dry_run: bool = False,
+        t_commit_ns: int = 0,
+    ) -> PlanResult:
+        t_commit_ns = t_commit_ns or time.perf_counter_ns()
         t0_ns = t_speech_end_ns if t_speech_end_ns is not None else (t_vad_end_ns if t_vad_end_ns is not None else t_commit_ns)
 
         can_use_spec = (
@@ -2819,6 +2921,9 @@ class GeneralPlanner:
                 for a in last_step.step_actions
             ) and any(a.lower() == "k enter" for a in last_step.step_actions)
             launched_now = any(a.startswith("L http") for a in last_step.step_actions) or typed_url
+            launched_app_now = any(
+                a.startswith("L ") and not a.startswith("L http") for a in last_step.step_actions
+            )
             empty_next = bool(
                 last_step.saw_next
                 and last_step.actions_executed == 0
@@ -2842,7 +2947,11 @@ class GeneralPlanner:
             prev_t = task.prev_win_title
             if last_step.settle_s > 0 or last_step.needs_verify or (last_step.saw_next and not last_step.saw_obs):
                 fresh, step_settle_ms, step_obs_ms = await self._smart_settle(
-                    max(0.18, last_step.settle_s), prev_t, launched_url=launched_now
+                    max(0.18, last_step.settle_s),
+                    prev_t,
+                    launched_url=launched_now,
+                    prev_hwnd=prev_hwnd,
+                    launched_app=launched_app_now,
                 )
                 tot_settle_ms += step_settle_ms
                 if fresh is not None:
@@ -2856,12 +2965,21 @@ class GeneralPlanner:
                 # Window-close boundary guard: if a close action closed the window and exposed an unrelated app, STOP cleanly!
                 if last_step.closed_window_action and win_changed:
                     break
+                # Record post-paste/type confirmation delta (e.g. Notepad 'Untitled' -> '*Where every...') to prevent double-pasting!
+                did_paste_or_type = any(
+                    a.lower().startswith(("k ctrl+v", "t ")) for a in (last_step.step_actions or [])
+                )
+                if did_paste_or_type and new_t and new_t != prev_t and prev_hwnd == new_hwnd:
+                    task.add_note(
+                        "SYSTEM",
+                        f"Paste/type succeeded (window title updated to '{new_t[:48]}'). Do NOT paste again; emit DONE if the goal is complete.",
+                    )
                 # Unexpected foreground switch guard: invalidate prior approval & warn model not to reuse old #<id>s.
                 intentional_switch = any(
-                    a.startswith(("L ", "FOCUS ", "WIN")) or "tab" in a.lower()
+                    a.startswith(("L ", "FOCUS ", "WIN", "WINOP ")) or "tab" in a.lower()
                     for a in last_step.step_actions
                 )
-                if win_changed and not intentional_switch and not last_step.closed_window_action:
+                if win_changed and not intentional_switch and not last_step.closed_window_action and not did_paste_or_type:
                     task.destructive_approved = False
                     task.add_note(
                         "SYSTEM",
@@ -2889,17 +3007,18 @@ class GeneralPlanner:
                 task.stuck_count = 0
                 task.vision_next = False
 
-            # Auto-escalate to Vision on stuck==2, genuinely empty UIA (content_n == 0), or sticky visual surface.
-            # Healthy 1-8 element semantic dialogs already have crisp UIA labels; Vision only adds latency/tab distractions.
+            # Auto-escalate to Vision on stuck==2, genuinely opaque non-document empty UIA (doc=no, content==0), or sticky visual surface.
+            # Empty document canvases (doc=yes, content=0 like Untitled - Notepad) are ready for T/ctrl+v/READ without a 5s vision step.
             _el_n, content_n = _snap_counts(cur_snap)
             modal_now = bool(cur_snap is not None and is_modal_elements(cur_snap.elements))
+            has_doc = bool(getattr(cur_snap, "has_document", False))
             did_text_workflow_step = any(
-                a.startswith(("CLIP", "FOCUS", "WIN", "READ", "K ctrl+v", "K ctrl+c", "K ctrl+w", "K alt+f4"))
+                a.startswith(("CLIP", "FOCUS", "WIN", "WINOP", "READ", "K ctrl+v", "K ctrl+c", "K ctrl+w", "K alt+f4"))
                 for a in (last_step.step_actions or [])
             )
             auto_vis = bool(
                 task.stuck_count == 2
-                or (content_n == 0 and not last_step.saw_obs and not modal_now and not did_text_workflow_step)
+                or (content_n == 0 and not has_doc and not last_step.saw_obs and not modal_now and not did_text_workflow_step)
             )
             use_vision = last_step.need_vision or task.vision_next or auto_vis
             if task.stuck_count >= 3:
@@ -3047,9 +3166,12 @@ class GeneralPlanner:
         _ = self._build_prompt(snap, instruction, task=task)
         prompt_build_ms = (time.perf_counter_ns() - t_p0) / 1_000_000.0
 
-        step_out = await self._run_semantic_step(
-            instruction, snap, desktop_rect, task, dry_run=dry_run, cmd_id=idx, obs_wait_ms=obs_wait_ms,
-        )
+        try:
+            step_out = await self._run_semantic_step(
+                instruction, snap, desktop_rect, task, dry_run=dry_run, cmd_id=idx, obs_wait_ms=obs_wait_ms,
+            )
+        finally:
+            self._pending_gate_hint = ""
 
         is_noop_done = (
             not step_out.cancelled

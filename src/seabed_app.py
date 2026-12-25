@@ -60,8 +60,8 @@ from src.os_tools import LocalSpeaker
 from src.perception import DesktopCaptureBackend
 from src.seabed_hud import SeabedHUD
 from src.session_logger import PhaseTrace, SessionPhaseLogger, TurnDecisionTrace
-from src.turn_classifier import TurnClassifier
-from src.kinglet_gate import KingletGateONNX
+from src.turn_classifier import TurnClassifier, create_turn_classifier
+from src.kinglet_gate import KingletGateONNX, normalize_gate_query
 
 
 def _compute_waveform_bars(chunk_16k: np.ndarray, n_bars: int = 18) -> list[float]:
@@ -139,8 +139,15 @@ class SeabedController:
         self._google_stt = GoogleCloudWebSTT(language=self.lang)
         self._live_stt: GeminiLiveSTT | None = None
         self._live_stt_bargein = False
-        self._turn_clf = TurnClassifier(api_key=os.environ.get("GEMINI_API_KEY", "").strip())
-        self._turn_gate_mode = str(getattr(args, "turn_gate", "auto") or "auto").lower()
+        tg_mode = str(getattr(args, "turn_gate", "auto") or "auto").lower()
+        tp_req = str(getattr(args, "turn_provider", "auto") or "auto").lower()
+        if tp_req == "auto" and tg_mode in ("drex", "gemini"):
+            tp_req = tg_mode
+        self._turn_clf = create_turn_classifier(
+            provider=tp_req,
+            model=str(getattr(args, "turn_model", "") or ""),
+        )
+        self._turn_gate_mode = tg_mode
         self._kinglet_gate = KingletGateONNX()
         self._open_windows_cache: list[tuple[int, str, str]] = []
         self._open_windows_cache_at: float = 0.0
@@ -257,11 +264,15 @@ class SeabedController:
         gemini_key = saved.get("GEMINI_API_KEY", "").strip()
         if gemini_key:
             self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
-            self._turn_clf.api_key = gemini_key
+            if self._turn_clf.provider == "gemini":
+                self._turn_clf.api_key = gemini_key
             if self._live_stt is not None:
                 self._live_stt.api_key = gemini_key
             else:
                 self._live_stt = GeminiLiveSTT(api_key=gemini_key, on_interim=self._on_live_interim)
+        nace_key = (saved.get("NACE_API_KEY") or saved.get("DREX_API_KEY") or "").strip()
+        if nace_key and self._turn_clf.provider == "drex":
+            self._turn_clf.api_key = nace_key
         groq_key = saved.get("GROQ_API_KEY", "").strip()
         if groq_key:
             self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
@@ -291,6 +302,13 @@ class SeabedController:
         if res is None:
             return []
         return [c.element_id for c, _p in res.shortlist if c.element_id > 0]
+
+    def _should_bypass_eot_for_pending_question(self, text: str) -> bool:
+        """Bypass EOT only for crisp 1-2 word replies ('Yes', 'No', 'Cancel') to a pending ASK card."""
+        if not (hasattr(self.planner, "has_pending_question") and self.planner.has_pending_question()):
+            return False
+        words = [w for w in (text or "").strip().split() if w]
+        return len(words) <= 2
 
     def _score_kinglet_gate(self, query: str) -> Any:
         """Score a partial or finalized utterance against pre-warmed OS + app + window + UIA candidates."""
@@ -401,11 +419,17 @@ class SeabedController:
         """Warm streaming/online STT socket (and Moonshine preview captions only when not using Live STT)."""
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-        if self._turn_clf.api_key:
+        if self._turn_clf.can_call():
             try:
                 await self._turn_clf.start()
-            except Exception:
-                pass
+                pw_ms = await self._turn_clf.prewarm()
+                pw_note = f" (warm={pw_ms:.0f}ms)" if pw_ms > 0 else ""
+                print(
+                    f"[TURN] TurnClassifier={self._turn_clf.provider}/{self._turn_clf.model} "
+                    f"strategy={self._turn_clf.eot_strategy} hold_th={self._turn_clf.default_hold_thresh:.2f}{pw_note}"
+                )
+            except Exception as exc:
+                print(f"[TURN] TurnClassifier warmup warning ({exc})")
         if self._turn_gate_mode in ("auto", "kinglet"):
             try:
                 ok = await asyncio.to_thread(self._kinglet_gate.load)
@@ -590,6 +614,7 @@ class SeabedController:
                 stt_ms=stt_ms,
                 t_speech_end_ns=t_last_speech_ns,
                 t_vad_end_ns=t_vad_end_ns,
+                gate_hint=str(tm.get("gate_hint", "") or ""),
             )
         except asyncio.CancelledError:
             c_prov = getattr(self.planner, "last_attempt_provider", "") or self.provider_cfg.provider
@@ -840,11 +865,20 @@ class SeabedController:
                 live_begin_task: asyncio.Task[int] | None = None
                 live_pending_chunks: list[np.ndarray] = []
                 last_partial = ""
+                spec_eot_task: asyncio.Task[tuple[str, float, float, dict[str, Any]]] | None = None
+                spec_eot_text = ""
                 hold_buf = ""
                 hold_deadline = 0.0
                 hold_meta: dict[str, Any] = {}
                 pre_roll: list[np.ndarray] = list(cal_chunks[-16:])
                 utt_chunks: list[np.ndarray] = []
+
+                def _cancel_spec_eot() -> None:
+                    nonlocal spec_eot_task, spec_eot_text
+                    if spec_eot_task is not None and not spec_eot_task.done():
+                        spec_eot_task.cancel()
+                    spec_eot_task = None
+                    spec_eot_text = ""
 
                 def _launch_command(
                     tx_cmd: str,
@@ -986,6 +1020,7 @@ class SeabedController:
                             pre_roll.pop(0)
 
                     if edge == "start":
+                        _cancel_spec_eot()
                         if spec_plan is not None:
                             self.planner.cancel_speculative(spec_plan)
                             spec_plan = None
@@ -1025,7 +1060,7 @@ class SeabedController:
                             # without destroying context until STT + TurnClassifier finish.
                             if hasattr(self.planner, "pause_for_speech"):
                                 self.planner.pause_for_speech()
-                            if not self._turn_clf.api_key:
+                            if not self._turn_clf.can_call():
                                 if hasattr(self.planner, "save_interrupted_task"):
                                     self.planner.save_interrupted_task()
                                 c_ms = self.agent.trigger_bargein(reason="voice_barge_in")
@@ -1076,7 +1111,7 @@ class SeabedController:
                             and draft_clean
                             and self._turn_gate_mode in ("auto", "kinglet")
                             and self._kinglet_gate.available
-                            and not (hasattr(self.planner, "has_pending_question") and self.planner.has_pending_question())
+                            and not self._should_bypass_eot_for_pending_question(draft_clean)
                         ):
                             now_g = time.monotonic()
                             if draft_clean != live_gate_text and (now_g - live_gate_at) >= 0.09:
@@ -1090,6 +1125,26 @@ class SeabedController:
                                         vad.dynamic_silence_chunks = min(24, silence_chunks + 5)
                                     else:
                                         vad.dynamic_silence_chunks = None
+
+                        # Speculative tail-silence cloud EOT overlap: fires Drex/Gemini during the
+                        # trailing silence window so RTT overlaps with silence + final STT.
+                        if (
+                            not busy
+                            and draft_clean
+                            and self._turn_gate_mode in ("auto", "drex", "gemini")
+                            and self._turn_clf.can_call()
+                            and self.stt_mode != "moonshine"
+                            and not self._should_bypass_eot_for_pending_question(draft_clean)
+                        ):
+                            cand_draft = f"{hold_buf} {draft_clean}".strip() if hold_buf else draft_clean
+                            k_fast = bool(live_gate_res is not None and live_gate_res.is_fast_complete(prob_thresh=0.80, ny_thresh=0.18))
+                            if vad.trailing_silence_ms() == 0.0:
+                                _cancel_spec_eot()
+                            elif vad.trailing_silence_ms() >= 160.0 and not k_fast:
+                                if spec_eot_task is None or normalize_gate_query(spec_eot_text) != normalize_gate_query(cand_draft):
+                                    _cancel_spec_eot()
+                                    spec_eot_text = cand_draft
+                                    spec_eot_task = asyncio.create_task(self._turn_clf.classify_eot_detailed(cand_draft))
 
                         # Opt-in mid-speech speculation (confidence-gated by Kinglet when available)
                         if self.args.speculate and spec_plan is None and vad.trailing_silence_ms() >= 160.0:
@@ -1123,6 +1178,7 @@ class SeabedController:
 
                         # Gate 1: reject ultra-short non-speech bursts before STT/LLM
                         if not vad.is_last_utterance_valid():
+                            _cancel_spec_eot()
                             if hasattr(self.planner, "resume_from_speech"):
                                 self.planner.resume_from_speech()
                             self._last_live_interim = ""
@@ -1159,7 +1215,7 @@ class SeabedController:
                                 self.speaker.stop()
                                 if hasattr(self.planner, "pause_for_speech"):
                                     self.planner.pause_for_speech()
-                                if not self._turn_clf.api_key:
+                                if not self._turn_clf.can_call():
                                     if hasattr(self.planner, "save_interrupted_task"):
                                         self.planner.save_interrupted_task()
                                     c_ms = self.agent.trigger_bargein(reason="voice_loud_barge_in")
@@ -1248,6 +1304,7 @@ class SeabedController:
                             final_tx, stt_ms, engine = await self._finalize_stt(full_audio)
                         final_tx = final_tx.strip()
                         if not final_tx:
+                            _cancel_spec_eot()
                             if hasattr(self.planner, "resume_from_speech"):
                                 self.planner.resume_from_speech()
                             self._last_live_interim = ""
@@ -1278,6 +1335,7 @@ class SeabedController:
                             low = final_tx.lower()
                             w = self.args.wake.lower().strip()
                             if w not in low:
+                                _cancel_spec_eot()
                                 self.planner.cancel_speculative(cur_spec)
                                 if self.recorder is not None:
                                     asyncio.create_task(
@@ -1305,12 +1363,15 @@ class SeabedController:
                         # Semantic barge-in routing (hear words first instead of blind energy kill)
                         active_now = self._active_task is not None and not self._active_task.done()
                         turn_meta: dict[str, Any] = {}
-                        if active_now and was_bargein and self._turn_clf.api_key:
+                        if active_now and was_bargein and self._turn_clf.can_call():
+                            _cancel_spec_eot()
                             goal_now = self.planner.active_goal() if hasattr(self.planner, "active_goal") else ""
                             intent, conf, cls_ms = await self._turn_clf.classify_bargein(goal_now, final_tx)
                             bi_meta = dict(getattr(self._turn_clf, "last_meta", {}) or {})
                             turn_meta.update({"bargein_intent": intent, "bargein_conf": conf, "bargein_ms": cls_ms})
-                            print(f"[TURN/BI] {intent} ({conf:.2f}, {cls_ms:.0f}ms) | {final_tx!r}")
+                            bi_ev = float(bi_meta.get("eval_ms") or 0.0)
+                            ev_tag = f", eval={bi_ev:.0f}ms" if bi_ev > 0 else ""
+                            print(f"[TURN/BI] {intent} ({conf:.2f}, {cls_ms:.0f}ms{ev_tag}) | {final_tx!r}")
                             self.logger.record_turn_decision(
                                 TurnDecisionTrace(
                                     cmd_id=0 if intent == "stop" else self._cmd_idx,
@@ -1325,6 +1386,9 @@ class SeabedController:
                                     fail_open=bool(bi_meta.get("fail_open")),
                                     error=str(bi_meta.get("error") or ""),
                                     disposition=intent,
+                                    eval_ms=bi_ev,
+                                    input_tokens=int(bi_meta.get("input_tokens") or 0),
+                                    request_id=str(bi_meta.get("request_id") or ""),
                                 )
                             )
                             if intent in ("stop", "stop_and_answer"):
@@ -1394,7 +1458,7 @@ class SeabedController:
                             not active_now
                             and self._turn_gate_mode != "off"
                             and self.stt_mode != "moonshine"
-                            and not (hasattr(self.planner, "has_pending_question") and self.planner.has_pending_question())
+                            and not self._should_bypass_eot_for_pending_question(final_tx)
                         ):
                             # Local Kinglet INT8 ONNX gate (pre-warmed in background, ~2-4ms CPU lookup)
                             # runs first with OS-neutral query/role normalization and open-window candidates.
@@ -1406,6 +1470,22 @@ class SeabedController:
                             g_top = gate_res.top_choice if gate_res is not None else ""
                             g_ny = float(gate_res.not_yet_prob) if gate_res is not None else 0.0
                             g_ms = float(gate_res.latency_ms) if gate_res is not None else 0.0
+                            if (
+                                gate_res is not None
+                                and g_top in ("sys:quit", "sys:stop")
+                                and float(gate_res.best_candidate_prob) >= 0.90
+                                and g_ny <= 0.05
+                            ):
+                                if g_top == "sys:quit":
+                                    turn_meta["gate_hint"] = (
+                                        f"Local gate matched sys:quit ({gate_res.best_candidate_prob:.3f}) — "
+                                        "if the user wants to close Seabed itself, emit QUIT (not FOCUS/alt+f4 on an Explorer folder)."
+                                    )
+                                else:
+                                    turn_meta["gate_hint"] = (
+                                        f"Local gate matched sys:stop ({gate_res.best_candidate_prob:.3f}) — "
+                                        "if the user wants to stop the active task, emit STOP (not K ctrl+w/alt+f4)."
+                                    )
 
                             fast_complete = bool(
                                 gate_res is not None and gate_res.is_fast_complete(prob_thresh=0.80, ny_thresh=0.18)
@@ -1416,10 +1496,11 @@ class SeabedController:
                                 and gate_res.not_yet_prob >= 0.85
                             )
                             if fast_complete:
+                                _cancel_spec_eot()
                                 assert gate_res is not None
                                 is_ho = gate_res.top_choice == "@handoff"
                                 eot = "complete"
-                                conf = float(max(gate_res.best_candidate_prob, gate_res.handoff_prob))
+                                conf = float(max(gate_res.best_candidate_prob, gate_res.handoff_prob, 1.0 - gate_res.not_yet_prob))
                                 eot_ms = g_ms
                                 disp = "join" if hold_buf else ("fast_handoff" if is_ho else "fast_dispatch")
                                 turn_meta.update({"eot_choice": eot, "eot_conf": conf, "eot_ms": eot_ms})
@@ -1445,17 +1526,32 @@ class SeabedController:
                                     hold_buf = ""
                                     hold_deadline = 0.0
                                     hold_meta.clear()
-                            elif kinglet_only_hold or (self._turn_gate_mode != "kinglet" and self._turn_clf.api_key):
+                            elif kinglet_only_hold or (self._turn_gate_mode != "kinglet" and self._turn_clf.can_call()):
+                                spec_hit = False
                                 if kinglet_only_hold:
+                                    _cancel_spec_eot()
                                     eot, conf, eot_ms = "hold", g_ny, g_ms
                                     eot_model = str(gate_res.model_used)  # type: ignore[union-attr]
-                                    eot_meta: dict[str, Any] = {}
-                                else:
-                                    eot, conf, eot_ms = await self._turn_clf.classify_eot(candidate_tx)
-                                    eot_meta = dict(getattr(self._turn_clf, "last_meta", {}) or {})
+                                    eot_meta: dict[str, Any] = {"p_hold": g_ny}
+                                elif (
+                                    spec_eot_task is not None
+                                    and normalize_gate_query(spec_eot_text) == normalize_gate_query(candidate_tx)
+                                ):
+                                    t_wait0 = time.perf_counter_ns()
+                                    eot, conf, _raw_ms, eot_meta = await spec_eot_task
+                                    eot_ms = round((time.perf_counter_ns() - t_wait0) / 1_000_000.0, 2)
+                                    spec_eot_task = None
+                                    spec_eot_text = ""
+                                    spec_hit = True
                                     eot_model = str(eot_meta.get("model") or self._turn_clf.model)
+                                else:
+                                    _cancel_spec_eot()
+                                    eot, conf, eot_ms, eot_meta = await self._turn_clf.classify_eot_detailed(candidate_tx)
+                                    eot_model = str(eot_meta.get("model") or self._turn_clf.model)
+                                p_hold_val = float(eot_meta.get("p_hold") if "p_hold" in eot_meta else (conf if eot == "hold" else 1.0 - conf))
+                                hold_th = float(getattr(self._turn_clf, "default_hold_thresh", 0.65))
                                 turn_meta.update({"eot_choice": eot, "eot_conf": conf, "eot_ms": eot_ms})
-                                is_hold = eot == "hold" and conf >= 0.65
+                                is_hold = (eot == "hold" and p_hold_val >= hold_th)
                                 disp = "hold" if is_hold else ("join" if hold_buf else "dispatch")
                                 self.logger.record_turn_decision(
                                     TurnDecisionTrace(
@@ -1473,6 +1569,11 @@ class SeabedController:
                                         gate_top=g_top,
                                         gate_not_yet=g_ny,
                                         gate_ms=g_ms,
+                                        eval_ms=float(eot_meta.get("eval_ms") or 0.0),
+                                        p_hold=p_hold_val,
+                                        input_tokens=int(eot_meta.get("input_tokens") or 0),
+                                        request_id=str(eot_meta.get("request_id") or ""),
+                                        spec_eot_hit=spec_hit,
                                     )
                                 )
                                 if is_hold:
@@ -1507,14 +1608,20 @@ class SeabedController:
                                         )
                                     self.hud.set_state("LISTENING", "FINISHING • Keep speaking...")
                                     self.hud.set_transcript(hold_buf[-44:], "HEARING")
-                                    print(f"[TURN/HOLD] ({conf:.2f}, {eot_ms:.0f}ms) {hold_buf!r}")
+                                    sp_tag = ", spec" if spec_hit else ""
+                                    print(f"[TURN/HOLD] (pH={p_hold_val:.2f}, {eot_ms:.0f}ms{sp_tag}) {hold_buf!r}")
                                     continue
                                 if hold_buf:
-                                    print(f"[TURN/JOIN] ({conf:.2f}, {eot_ms:.0f}ms) {candidate_tx!r}")
+                                    sp_tag = ", spec" if spec_hit else ""
+                                    print(f"[TURN/JOIN] ({conf:.2f}, {eot_ms:.0f}ms{sp_tag}) {candidate_tx!r}")
                                     final_tx = candidate_tx
                                     hold_buf = ""
                                     hold_deadline = 0.0
                                     hold_meta.clear()
+                            else:
+                                _cancel_spec_eot()
+                        else:
+                            _cancel_spec_eot()
 
                         idx = self._cmd_idx
                         if self.recorder is not None:
@@ -1549,6 +1656,7 @@ class SeabedController:
         finally:
             stop_ev.set()
             bg_obs.stop()
+            _cancel_spec_eot()
             if spec_plan is not None:
                 self.planner.cancel_speculative(spec_plan)
             if self._preview_worker is not None:
@@ -1580,7 +1688,9 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--bargein-ms", type=int, default=192, help="Sustained speech (ms) required to barge into active command")
     p.add_argument("--echo-guard-ms", type=int, default=220, help="Post-action cooldown (ms) suppressing launch/click echo")
     p.add_argument("--no-silero", action="store_true", help="Disable Silero ONNX neural VAD scorer (use spectral EnergyVAD only)")
-    p.add_argument("--turn-gate", choices=["auto", "kinglet", "gemini", "off"], default="auto", help="End-of-turn gate: local Kinglet INT8 ONNX + Gemini fallback (default: auto)")
+    p.add_argument("--turn-gate", choices=["auto", "kinglet", "drex", "gemini", "off"], default="auto", help="End-of-turn gate: local Kinglet INT8 ONNX + cloud TurnClassifier fallback (default: auto)")
+    p.add_argument("--turn-provider", choices=["auto", "drex", "gemini"], default="auto", help="TurnClassifier cloud backend (default: auto prefers drex when NACE_API_KEY is set)")
+    p.add_argument("--turn-model", default="", help="Override TurnClassifier model (default: drex-latest for drex, gemini-decision-1 for gemini)")
     p.add_argument("--record-audio", action="store_true", help="Deprecated no-op (audio recording is now ON by default)")
     p.add_argument("--no-record-audio", action="store_true", help="Disable saving 16kHz PCM16 mic clips + manifest.jsonl")
     p.add_argument("--speculate", action="store_true", help="Enable opt-in Moonshine speculative LLM pre-dispatch")

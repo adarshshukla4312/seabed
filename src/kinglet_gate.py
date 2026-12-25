@@ -134,12 +134,23 @@ class GateResult:
     screen_cached: bool = False
     model_used: str = ""
 
-    def is_fast_complete(self, prob_thresh: float = 0.80, ny_thresh: float = 0.12) -> bool:
-        """Return True when the gate is confident the utterance is finished (candidate OR @handoff)."""
-        return (
-            self.not_yet_prob <= ny_thresh
-            and (self.best_candidate_prob >= prob_thresh or self.handoff_prob >= prob_thresh)
-        )
+    def is_fast_complete(
+        self,
+        prob_thresh: float = 0.80,
+        ny_thresh: float = 0.12,
+        total_complete_ny: float = 0.05,
+    ) -> bool:
+        """Return True when the gate is confident the utterance is finished.
+
+        Succeeds either when a single candidate/@handoff clears `prob_thresh` with low `@not_yet`,
+        or when total non-wait probability mass (`1 - not_yet_prob`) is >= `1 - total_complete_ny`
+        (e.g. >= 0.95) across split complete choices (such as `sys:new_tab` + `@handoff`).
+        """
+        if self.not_yet_prob <= ny_thresh and (
+            self.best_candidate_prob >= prob_thresh or self.handoff_prob >= prob_thresh
+        ):
+            return True
+        return self.top_choice != NOT_YET and self.not_yet_prob <= total_complete_ny
 
     def is_safe_short_silence(self, prob_thresh: float = 0.85, ny_thresh: float = 0.05) -> bool:
         """Allow shrinking VAD tail silence ONLY on unambiguous, non-destructive commands."""

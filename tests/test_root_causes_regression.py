@@ -1512,6 +1512,406 @@ class TestUpgrade1ContractsAndTelemetry(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(res.outcome, "ok")
 
+    def test_drex_turn_classifier_score_p3_noul_bargein_and_guardrails(self) -> None:
+        from unittest.mock import patch
+        from src.turn_classifier import TurnClassifier, create_turn_classifier, is_trusted_drex_url
+
+        # Key-leak guard: hosted key must only attach on trusted Nace hosts.
+        self.assertTrue(is_trusted_drex_url("https://drex.nace.ai"))
+        self.assertTrue(is_trusted_drex_url("https://console.nace.ai"))
+        self.assertFalse(is_trusted_drex_url("http://127.0.0.1:8000"))
+        self.assertFalse(is_trusted_drex_url("https://evil.example.com"))
+
+        clf_custom = TurnClassifier(api_key="nace_sk_secret", provider="drex", base_url="http://127.0.0.1:8000")
+        self.assertNotIn("Authorization", clf_custom._auth_headers())
+        self.assertTrue(clf_custom.can_call())
+
+        # score_p3 strategy: sends structured JSON state + 4-level readiness score, maps p_hold = 1 - P("3").
+        clf = TurnClassifier(api_key="nace_sk_test", provider="drex")
+        self.assertEqual(clf.model, "drex-latest")
+        self.assertEqual(clf.eot_strategy, "score_p3")
+        self.assertAlmostEqual(clf.default_hold_thresh, 0.70)
+        self.assertIn("Authorization", clf._auth_headers())
+        captured: list[dict] = []
+
+        async def _post(url, headers=None, json=None):
+            captured.append({"url": url, "headers": headers or {}, "json": json or {}})
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.headers = {}
+            q_name = next(iter((json or {}).get("questions", {}).keys()))
+            if q_name == "readiness":
+                resp.json.return_value = {
+                    "model": "drex-max-v2.5",
+                    "request_id": "req_abc123",
+                    "evaluation_time_ms": 24.5,
+                    "usage": {"input_tokens": 220, "output_tokens": 0},
+                    "answers": {
+                        "readiness": {
+                            "type": "score",
+                            "score": 1.2,
+                            "probabilities": {"0": 0.1, "1": 0.65, "2": 0.2, "3": 0.05},
+                            "confidence": 0.48,
+                        }
+                    },
+                }
+            elif q_name == "complete":
+                resp.json.return_value = {
+                    "model": "drex-max-v2.5",
+                    "request_id": "req_noul",
+                    "evaluation_time_ms": 25.0,
+                    "usage": {"input_tokens": 218, "output_tokens": 0},
+                    "answers": {"complete": {"type": "noul", "noul": 0.92}},
+                }
+            else:
+                resp.json.return_value = {
+                    "model": "drex-max-v2.5",
+                    "request_id": "req_bi",
+                    "evaluation_time_ms": 26.0,
+                    "usage": {"input_tokens": 210, "output_tokens": 0},
+                    "answers": {"intent": {"type": "choice", "choice": "stop_and_answer", "confidence": 0.98}},
+                }
+            return resp
+
+        fake_client = MagicMock()
+        fake_client.post = _post
+        clf._client = fake_client
+
+        eot, conf, _ms, meta = asyncio.run(clf.classify_eot_detailed("Open"))
+        self.assertEqual(eot, "hold")
+        self.assertAlmostEqual(conf, 0.95, places=4)  # 1 - P("3") = 0.95, NOT 4-way avg confidence 0.48!
+        self.assertAlmostEqual(meta["p_hold"], 0.95, places=4)
+        self.assertEqual(meta["model"], "drex-max-v2.5")
+        self.assertEqual(meta["request_id"], "req_abc123")
+        self.assertAlmostEqual(meta["eval_ms"], 24.5)
+        self.assertEqual(meta["input_tokens"], 220)
+        self.assertTrue(captured[0]["url"].endswith("/v1/systemone"))
+        self.assertIsInstance(captured[0]["json"]["state"], dict)
+
+        # noul strategy check
+        clf_noul = TurnClassifier(api_key="nace_sk_test", provider="drex", eot_strategy="noul")
+        clf_noul._client = fake_client
+        eot_n, conf_n, _ms_n, meta_n = asyncio.run(clf_noul.classify_eot_detailed("Open Notepad"))
+        self.assertEqual(eot_n, "complete")
+        self.assertAlmostEqual(conf_n, 0.92, places=4)
+        self.assertAlmostEqual(meta_n["p_hold"], 0.08, places=4)
+
+        # Barge-in check
+        bi, bi_conf, _bi_ms = asyncio.run(clf.classify_bargein("Search Tokyo", "Stop, what did you do?"))
+        self.assertEqual(bi, "stop_and_answer")
+        self.assertAlmostEqual(bi_conf, 0.98, places=4)
+
+        # Pinned model mismatch warning (does not raise on drex-latest)
+        clf_pin = TurnClassifier(api_key="nace_sk_test", provider="drex", model="drex-max-v2")
+        clf_pin._client = fake_client
+        _e, _c, _m, meta_p = asyncio.run(clf_pin.classify_eot_detailed("Open"))
+        self.assertTrue(meta_p.get("model_mismatch"))
+
+        # Fail-open on HTTP 422 / 429 / 529
+        for code in (422, 429, 529):
+            async def _err(*_a, _code=code, **_kw):
+                r = MagicMock()
+                r.status_code = _code
+                r.headers = {"x-request-id": f"req_{_code}"}
+                return r
+            clf_err = TurnClassifier(api_key="nace_sk_test", provider="drex")
+            fc = MagicMock()
+            fc.post = _err
+            clf_err._client = fc
+            ec, ec_conf, _ems, emeta = asyncio.run(clf_err.classify_eot_detailed("Open"))
+            self.assertEqual((ec, ec_conf), ("complete", 0.0))
+            self.assertTrue(emeta["fail_open"])
+            self.assertEqual(emeta["http_status"], code)
+            self.assertEqual(emeta["request_id"], f"req_{code}")
+
+        # create_turn_classifier auto-selection prefers Drex when NACE_API_KEY is present.
+        with patch.dict(
+            "os.environ",
+            {"NACE_API_KEY": "nace_sk_abc", "GEMINI_API_KEY": "gem_abc", "TURN_CLASSIFIER_PROVIDER": "", "TURN_CLASSIFIER_MODEL": ""},
+            clear=False,
+        ):
+            auto_clf = create_turn_classifier("auto")
+            self.assertEqual(auto_clf.provider, "drex")
+            self.assertEqual(auto_clf.model, "drex-latest")
+            gem_clf = create_turn_classifier("gemini")
+            self.assertEqual(gem_clf.provider, "gemini")
+            self.assertEqual(gem_clf.model, "gemini-decision-1")
+
+        # Missing API key on trusted host fails open without sending.
+        clf_nokey = TurnClassifier(api_key="", provider="drex")
+        with patch.dict("os.environ", {"NACE_API_KEY": "", "DREX_API_KEY": ""}, clear=False):
+            clf_nokey.api_key = ""
+            self.assertFalse(clf_nokey.can_call())
+            ec, ec_conf, _ems, emeta = asyncio.run(clf_nokey.classify_eot_detailed("Open"))
+            self.assertEqual((ec, ec_conf), ("complete", 0.0))
+            self.assertTrue(emeta["fail_open"])
+            self.assertEqual(emeta["error"], "missing_api_key")
+
+    def test_phase1_inline_ctrl_split_and_winop_dsl(self) -> None:
+        """LineParser splits inline DONE/NEXT across non-prose commands and parses WINOP."""
+        from src.dsl import LineParser
+
+        for raw, exp_kind, exp_ctrl in (
+            ("K ctrl+tab + DONE", "key", "done"),
+            ("K ctrl+n NEXT", "key", "next"),
+            ("FOCUS Brave | DONE", "focus", "done"),
+            ("S 480 + DONE", "scroll", "done"),
+            ("WINOP minimize ChatGPT + DONE", "win_op", "done"),
+        ):
+            p = LineParser()
+            acts = p.feed(raw + "\n") + p.flush()
+            self.assertEqual([a.kind for a in acts], [exp_kind, exp_ctrl], f"failed for {raw!r}")
+
+        p2 = LineParser()
+        acts2 = p2.feed("WINOP restore\nDONE\n") + p2.flush()
+        self.assertEqual([a.kind for a in acts2], ["win_op", "done"])
+        self.assertEqual(acts2[0].key, "restore")
+        self.assertEqual(acts2[0].text, "")
+
+        # Lowercase prose word 'next' inside an app name must NOT be stripped as control token.
+        p3 = LineParser()
+        acts3 = p3.feed("L App next\n") + p3.flush()
+        self.assertEqual(len(acts3), 1)
+        self.assertEqual(acts3[0].kind, "launch")
+        self.assertEqual(acts3[0].text, "App next")
+
+    def test_phase1_kinglet_total_complete_and_scoped_ask_bypass(self) -> None:
+        """Kinglet fast-completes when total non-wait mass >= 0.95; pending ASK only bypasses <=2-word replies."""
+        from src.kinglet_gate import GateResult
+        from src.seabed_app import SeabedController
+
+        split_complete = GateResult(
+            top_choice="sys:new_tab",
+            top_prob=0.55,
+            not_yet_prob=0.02,
+            handoff_prob=0.40,
+            none_prob=0.03,
+            best_candidate_id="sys:new_tab",
+            best_candidate_prob=0.55,
+        )
+        self.assertTrue(split_complete.is_fast_complete(prob_thresh=0.80, ny_thresh=0.18))
+
+        uncertain = GateResult(
+            top_choice="@none",
+            top_prob=0.70,
+            not_yet_prob=0.24,
+            handoff_prob=0.04,
+            none_prob=0.70,
+            best_candidate_id="",
+            best_candidate_prob=0.02,
+        )
+        self.assertFalse(uncertain.is_fast_complete(prob_thresh=0.80, ny_thresh=0.18))
+
+        still_waiting = GateResult(
+            top_choice="@not_yet",
+            top_prob=0.85,
+            not_yet_prob=0.85,
+            handoff_prob=0.10,
+            none_prob=0.05,
+            best_candidate_id="",
+            best_candidate_prob=0.0,
+        )
+        self.assertFalse(still_waiting.is_fast_complete(prob_thresh=0.80, ny_thresh=0.18))
+
+        ctrl = object.__new__(SeabedController)
+        ctrl.planner = MagicMock()
+        ctrl.planner.has_pending_question.return_value = True
+        self.assertTrue(ctrl._should_bypass_eot_for_pending_question("Yes."))
+        self.assertTrue(ctrl._should_bypass_eot_for_pending_question("Do it"))
+        self.assertFalse(ctrl._should_bypass_eot_for_pending_question("No, no, no. I want you to close"))
+        ctrl.planner.has_pending_question.return_value = False
+        self.assertFalse(ctrl._should_bypass_eot_for_pending_question("Yes."))
+
+    def test_phase1_static_apps_prefix_and_control_gate_hint(self) -> None:
+        """Static Installed Apps live in system prompt ahead of volatile Win:, and Control hint scopes to step 1."""
+        planner = _make_planner()
+        planner.app_index.installed_names.return_value = ["Brave", "Notepad", "Calculator"]
+        sys_p1 = planner._semantic_system_prompt()
+        sys_p2 = planner._semantic_system_prompt()
+        self.assertIn("Installed Apps: Brave, Notepad, Calculator", sys_p1)
+        self.assertEqual(sys_p1, sys_p2)
+
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="seabed - File Explorer",
+            hwnd=555,
+            win_rect=(0, 0, 1000, 1000),
+            elements=[_el(1, "README.md")],
+            content_count=1,
+        )
+        planner._pending_gate_hint = "Local gate matched sys:quit (0.999)"
+        t1 = TaskState(goal="Close Seabed", step=1)
+        user_p1 = planner._build_prompt(snap, "Close Seabed", task=t1)
+        self.assertNotIn("Apps: Brave", user_p1)
+        self.assertIn("Control hint: Local gate matched sys:quit", user_p1)
+
+        t2 = TaskState(goal="Close Seabed", step=2)
+        user_p2 = planner._build_prompt(snap, "Close Seabed", task=t2)
+        self.assertNotIn("Control hint:", user_p2)
+
+    def test_phase1_smart_settle_waits_for_app_focus_and_skips_notepad_auto_vision(self) -> None:
+        """App launch waits for HWND/title change even when old window had content>=4; empty doc avoids auto_vision."""
+        planner = _make_planner()
+        calls = {"n": 0}
+
+        async def _refresh(_skip):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return OSStateSnapshot(
+                    ts_mono_ns=time.perf_counter_ns(),
+                    win_title="Article - Brave",
+                    hwnd=100,
+                    content_count=8,
+                    elements=[_el(i, f"Link {i}") for i in range(1, 9)],
+                )
+            return OSStateSnapshot(
+                ts_mono_ns=time.perf_counter_ns(),
+                win_title="Untitled - Notepad",
+                hwnd=200,
+                has_document=True,
+                content_count=0,
+                elements=[],
+            )
+
+        planner.os_slot.refresh = _refresh
+        cur, _settle_ms, _obs_ms = asyncio.run(
+            planner._smart_settle(0.05, "Article - Brave", launched_url=False, prev_hwnd=100, launched_app=True)
+        )
+        self.assertEqual(calls["n"], 2)
+        self.assertIsNotNone(cur)
+        self.assertEqual(cur.hwnd, 200)
+        self.assertEqual(cur.win_title, "Untitled - Notepad")
+
+        # Verify empty document canvas (doc=yes, content=0) stays semantic instead of escalating to Vision!
+        step1_snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title=".env - Notepad",
+            hwnd=200,
+            has_document=True,
+            content_count=1,
+            elements=[_el(1, "Add New Tab")],
+        )
+        step2_snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="Untitled - Notepad",
+            hwnd=200,
+            has_document=True,
+            content_count=0,
+            elements=[],
+        )
+        step3_snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="*Pasted Heading - Notepad",
+            hwnd=200,
+            has_document=True,
+            content_count=0,
+            elements=[],
+        )
+        planner.os_slot.get = MagicMock(return_value=step1_snap)
+        snaps = [step2_snap, step3_snap]
+
+        async def _seq_settle(*_a, **_kw):
+            return (snaps.pop(0) if snaps else step3_snap), 10.0, 5.0
+
+        planner._smart_settle = _seq_settle  # type: ignore[method-assign]
+        vision_called = {"n": 0}
+
+        async def _fail_vision(*_a, **_kw):
+            vision_called["n"] += 1
+            raise AssertionError("auto_vision should not fire on doc=yes empty Notepad")
+
+        planner._run_vision_step = _fail_vision  # type: ignore[method-assign]
+
+        async def _fake_stream(_sys, _usr, metrics, max_tokens=96):
+            metrics.http_status = 200
+            if not getattr(_fake_stream, "step", 0):
+                _fake_stream.step = 1
+                yield "K ctrl+v\nNEXT\n"
+            else:
+                yield "DONE\n"
+
+        planner.agent.client.stream_text_fast = _fake_stream
+        first_step = _StepOutcome(
+            actions_executed=1,
+            saw_next=True,
+            settle_s=0.2,
+            step_actions=["C #1"],
+            first_summary="Click Add New Tab",
+        )
+        task = TaskState(goal="Open new tab and paste", step=1, initial_hwnd=200, prev_hwnd=200, prev_win_title=".env - Notepad")
+        res = asyncio.run(
+            planner._continue_task_loop(
+                "Open new tab and paste",
+                task,
+                step1_snap,
+                time.perf_counter_ns(),
+                time.perf_counter_ns(),
+                0.0,
+                0.0,
+                first_step,
+                dry_run=False,
+                cmd_id=1,
+            )
+        )
+        self.assertEqual(vision_called["n"], 0)
+        self.assertEqual(res.outcome, "ok")
+        self.assertIn("Paste/type succeeded", task.scratchpad)
+
+    def test_phase1_winop_and_clip_confirmation_note(self) -> None:
+        """WINOP calls Win32 window_state_op cleanly, and CLIP records a confirmation note in TaskState."""
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        planner.executor = MagicMock(is_dry_run=False)
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="ChatGPT",
+            hwnd=300,
+            win_rect=(0, 0, 1000, 1000),
+            elements=[],
+        )
+        task = TaskState(goal="Minimize ChatGPT", step=1)
+        out = _StepOutcome()
+        guard = _RepeatGuard()
+        with patch("src.os_state.window_state_op", return_value=(True, "ChatGPT", "")) as m_winop:
+            ok, esc = asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="win_op", key="minimize", text="ChatGPT", raw="WINOP minimize ChatGPT"),
+                    snap,
+                    snap.win_rect,
+                    "Minimize ChatGPT",
+                    task,
+                    guard,
+                    out,
+                    dry_run=False,
+                )
+            )
+        self.assertTrue(ok)
+        self.assertFalse(esc)
+        m_winop.assert_called_once_with("minimize", "ChatGPT", planner.skip_pids)
+        self.assertEqual(out.actions_executed, 1)
+        self.assertEqual(out.first_summary, "Minimized ChatGPT")
+
+        task2 = TaskState(goal="Copy text", step=1)
+        out2 = _StepOutcome()
+        guard2 = _RepeatGuard()
+        with patch("src.general_planner.clipboard_set", return_value=(True, "")):
+            ok2, esc2 = asyncio.run(
+                planner._execute_one_action(
+                    ParsedAction(kind="clip", text="Hello seabed", raw="CLIP Hello seabed"),
+                    snap,
+                    snap.win_rect,
+                    "Copy text",
+                    task2,
+                    guard2,
+                    out2,
+                    dry_run=False,
+                )
+            )
+        self.assertTrue(ok2)
+        self.assertFalse(esc2)
+        self.assertIn("Updated clipboard (12 chars)", task2.scratchpad)
+
 
 if __name__ == "__main__":
     unittest.main()

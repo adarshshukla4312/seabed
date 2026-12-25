@@ -433,7 +433,7 @@ def _get_foreground_control(auto: Any, skip: set[int]) -> Any | None:
 
 
 def _extract_doc_text_fallback(auto: Any, fg_el: Any, max_chars: int) -> list[str]:
-    """Use DocumentControl TextPattern when leaf controls omit readable text."""
+    """Use DocumentControl TextPattern (preferring GetVisibleRanges, falling back to DocumentRange)."""
     out: list[str] = []
     try:
         uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
@@ -452,11 +452,26 @@ def _extract_doc_text_fallback(auto: Any, fg_el: Any, max_chars: int) -> list[st
                 if ctrl is None:
                     continue
                 tp = ctrl.GetTextPattern()
-                if tp is None or tp.DocumentRange is None:
+                if tp is None:
                     continue
-                raw = tp.DocumentRange.GetText(max(1, max_chars - total))
-                if raw:
-                    for line in str(raw).splitlines():
+                raw_segments: list[str] = []
+                try:
+                    vis_ranges = tp.GetVisibleRanges()
+                    if vis_ranges:
+                        for vr in vis_ranges:
+                            seg = vr.GetText(max(1, max_chars - total))
+                            if seg:
+                                raw_segments.append(str(seg))
+                                if sum(len(s) for s in raw_segments) >= max_chars:
+                                    break
+                except Exception:
+                    raw_segments = []
+                if not raw_segments and tp.DocumentRange is not None:
+                    raw = tp.DocumentRange.GetText(max(1, max_chars - total))
+                    if raw:
+                        raw_segments.append(str(raw))
+                for seg in raw_segments:
+                    for line in seg.splitlines():
                         cleaned = " ".join(line.split())
                         if cleaned:
                             out.append(cleaned)
@@ -586,7 +601,8 @@ def extract_visible_text_with_title(
                 except Exception:
                     continue
 
-            if len(chunks) < 3 and (time.perf_counter() - t0) < budget_s:
+            chunks_chars = sum(len(txt) for _, _, txt in chunks)
+            if (len(chunks) < 12 or chunks_chars < 600) and (time.perf_counter() - t0) < budget_s:
                 doc_fallback_lines = _extract_doc_text_fallback(auto, fg.Element, max_chars)
     except Exception:
         pass
@@ -748,6 +764,66 @@ def list_open_windows_with_exe(
     except Exception:
         return [(h, t, "") for h, t in wins]
     return out
+
+
+def window_state_op(
+    op: str,
+    title_substr: str = "",
+    skip_pids: set[int] | None = None,
+) -> tuple[bool, str, str]:
+    """Deterministically minimize, maximize, or restore a window via Win32 ShowWindow."""
+    action = (op or "").strip().lower()
+    sw_map = {"minimize": 6, "maximize": 3, "restore": 9}
+    if action not in sw_map:
+        return False, "", f"Unsupported window operation: {op!r}"
+    if sys.platform != "win32":
+        return False, "", "Window state operations are only supported on Windows"
+
+    query = str(title_substr or "").strip().lower()
+    hwnd = 0
+    matched_title = ""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        if query:
+            wins_exe = list_open_windows_with_exe(skip_pids=skip_pids, max_items=60)
+            chosen: tuple[int, str] | None = None
+            for h, title, exe in wins_exe:
+                exe_stem = exe.lower().removesuffix(".exe")
+                if title.lower() == query or (exe and (exe.lower() == query or exe_stem == query)):
+                    chosen = (h, title)
+                    break
+            if chosen is None:
+                for h, title, exe in wins_exe:
+                    if query in title.lower() or (exe and query in exe.lower()):
+                        chosen = (h, title)
+                        break
+            if chosen is None:
+                titles = [t.lower() for _, t, _ in wins_exe]
+                close = difflib.get_close_matches(query, titles, n=1, cutoff=0.6)
+                if close:
+                    for h, title, _exe in wins_exe:
+                        if title.lower() == close[0]:
+                            chosen = (h, title)
+                            break
+            if chosen is None:
+                return False, "", f"No open window matching {title_substr!r}"
+            hwnd, matched_title = chosen
+        else:
+            hwnd = int(user32.GetForegroundWindow() or 0)
+            if not hwnd:
+                return False, "", "No active foreground window"
+            tlen = int(user32.GetWindowTextLengthW(hwnd))
+            if tlen > 0:
+                buf = ctypes.create_unicode_buffer(tlen + 1)
+                user32.GetWindowTextW(hwnd, buf, tlen + 1)
+                matched_title = _norm_text(buf.value, limit=120)
+
+        user32.ShowWindow(hwnd, sw_map[action])
+        return True, matched_title or title_substr or "window", ""
+    except Exception as exc:
+        return False, matched_title, str(exc)
 
 
 def focus_window_by_title(

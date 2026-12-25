@@ -23,6 +23,7 @@ ActionKind = Literal[
     "getclip",
     "win_list",
     "focus",
+    "win_op",
     "calc",
     "shell",
     "say",
@@ -69,10 +70,13 @@ _CMD_TYPE_RE = re.compile(r"^T\s(.*)$", re.IGNORECASE)
 _CMD_KEY_RE = re.compile(r"^K\s+(\S+)(?:\s+[xX]?(\d+))?$", re.IGNORECASE)
 _CMD_CLIP_RE = re.compile(r"^CLIP:?\s+(.+)$", re.IGNORECASE)
 _CMD_FOCUS_RE = re.compile(r"^FOCUS:?\s+(.+)$", re.IGNORECASE)
+_CMD_WINOP_RE = re.compile(r"^WINOP:?\s+(minimize|maximize|restore)(?:\s+(.+))?$", re.IGNORECASE)
 _CMD_CALC_RE = re.compile(r"^CALC:?\s+(.+)$", re.IGNORECASE)
 _CMD_SHELL_RE = re.compile(r"^SH:?\s+(.+)$", re.IGNORECASE)
 _CMD_SAY_RE = re.compile(r"^SAY:?\s+(.+)$", re.IGNORECASE)
 _CMD_ASK_RE = re.compile(r"^ASK:?\s+(.+)$", re.IGNORECASE)
+_NON_PROSE_CMD_RE = re.compile(r"^(?:[CDRKSWL]|FOCUS|WINOP|READ|GETCLIP|WIN)\b", re.IGNORECASE)
+_INLINE_CTRL_RE = re.compile(r"^(.+?)(?:\s*(?:\+|\||;)\s*|\s+)(DONE|NEXT)\s*$")
 
 
 def parse_dsl_line(line: str) -> ParsedAction | None:
@@ -158,6 +162,12 @@ def parse_dsl_line(line: str) -> ParsedAction | None:
     if m:
         return ParsedAction(kind="launch", text=m.group(1).strip().strip('"'), raw=s)
 
+    m = _CMD_WINOP_RE.match(s)
+    if m:
+        op = m.group(1).strip().lower()
+        target = (m.group(2) or "").strip().strip('"')
+        return ParsedAction(kind="win_op", key=op, text=target, raw=s)
+
     for pat, kind in (
         (_CMD_CLIP_RE, "clip"),
         (_CMD_FOCUS_RE, "focus"),
@@ -186,6 +196,21 @@ def _split_glued_done(line: str) -> tuple[str, bool]:
         if prev in ".!?\"') \t":
             return s[:-4].rstrip(), True
     return s, False
+
+
+def _split_inline_ctrl(line: str) -> tuple[str, str]:
+    """Split a trailing uppercase DONE/NEXT (with optional '+', '|', or ';') from non-prose commands."""
+    s = line.strip()
+    if not _NON_PROSE_CMD_RE.match(s):
+        return s, ""
+    m = _INLINE_CTRL_RE.match(s)
+    if not m:
+        return s, ""
+    head = m.group(1).strip()
+    ctrl = m.group(2).upper()
+    if not head:
+        return s, ""
+    return head, ctrl
 
 
 class LineParser:
@@ -220,6 +245,21 @@ class LineParser:
             return
 
         act = parse_dsl_line(raw_line)
+        inline_ctrl = ""
+        if act is None:
+            head, ctrl = _split_inline_ctrl(stripped)
+            if ctrl:
+                head_act = parse_dsl_line(head)
+                if head_act is not None:
+                    act = head_act
+                    inline_ctrl = ctrl
+        elif act.kind in ("launch", "focus", "win_op") and act.text:
+            head, ctrl = _split_inline_ctrl(stripped)
+            if ctrl:
+                head_act = parse_dsl_line(head)
+                if head_act is not None and head_act.kind == act.kind:
+                    act = head_act
+                    inline_ctrl = ctrl
         if act is not None:
             self._flush_pending_clip(out)
             self._saw_blank_after_payload = False
@@ -243,6 +283,8 @@ class LineParser:
                 return
             self._last_payload_kind = ""
             out.append(act)
+            if inline_ctrl:
+                out.append(ParsedAction(kind=inline_ctrl.lower(), raw=inline_ctrl))  # type: ignore[arg-type]
             return
 
         if self._last_payload_kind in ("type", "clip"):

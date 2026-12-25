@@ -199,9 +199,11 @@ def format_review(log_dir: Path, session_id: str) -> str:
                 if td.get("gate_top")
                 else ""
             )
+            ev_part = f" eval={td.get('eval_ms')}ms" if float(td.get("eval_ms") or 0.0) > 0 else ""
+            sp_part = " SPEC" if td.get("spec_eot_hit") else ""
             lines.append(
                 f"  turn_clf: {td.get('kind')}->{td.get('choice')} (conf={td.get('confidence')}, "
-                f"ms={td.get('latency_ms')}, disp={td.get('disposition')}{g_part}{fo})"
+                f"ms={td.get('latency_ms')}{ev_part}, disp={td.get('disposition')}{g_part}{sp_part}{fo})"
             )
         if cst:
             for st in cst:

@@ -243,6 +243,11 @@ class TurnDecisionTrace:
     gate_top: str = ""
     gate_not_yet: float = 0.0
     gate_ms: float = 0.0
+    eval_ms: float = 0.0
+    p_hold: float = 0.0
+    input_tokens: int = 0
+    request_id: str = ""
+    spec_eot_hit: bool = False
 
     def finalize(self) -> "TurnDecisionTrace":
         if not self.ts_utc:
