@@ -170,8 +170,8 @@
   --sb-hud-pill-border: #6B818A;
   --sb-hud-pill-divider: #6B818A;
   --sb-hud-text-primary: #EFF4F3;
-  --sb-hud-text-secondary: #B9C7CB;
-  --sb-hud-text-muted: #9AAAB0;
+  --sb-hud-text-secondary: #D2DFE2;
+  --sb-hud-text-muted: #B5C5CB;
   --sb-hud-waveform-muted: #80959D;
 
   --sb-hud-input-bg: #1D272C;
@@ -209,10 +209,10 @@
   --sb-hud-state-hearing-dot: #8BC6DF;
   --sb-hud-state-hearing-aura: #64A7C4;
 
-  --sb-hud-state-thinking-accent: #CBA6D6;
-  --sb-hud-state-thinking-badge: #D7B8E0;
-  --sb-hud-state-thinking-dot: #CBA6D6;
-  --sb-hud-state-thinking-aura: #A981B5;
+  --sb-hud-state-thinking-accent: #94BEDE;
+  --sb-hud-state-thinking-badge: #A8CCE8;
+  --sb-hud-state-thinking-dot: #94BEDE;
+  --sb-hud-state-thinking-aura: #6E9EC2;
 
   --sb-hud-state-acting-accent: #87CC99;
   --sb-hud-state-acting-badge: #99D6A9;
@@ -275,17 +275,17 @@
   --sb-on-accent-primary: #FAFCFB;
   --sb-tint-primary: #DCECE9;
 
-  --sb-accent-secondary: #62416A;
+  --sb-accent-secondary: #2B4F6B;
   --sb-on-accent-secondary: #FAFCFB;
-  --sb-tint-secondary: #EFE6F1;
+  --sb-tint-secondary: #E2ECF4;
 
   --sb-accent-success: #2C603D;
   --sb-on-accent-success: #FAFCFB;
   --sb-tint-success: #DFEFE4;
 
-  --sb-accent-warning: #7B5313;
+  --sb-accent-warning: #84520E;
   --sb-on-accent-warning: #FAFCFB;
-  --sb-tint-warning: #F5ECD8;
+  --sb-tint-warning: #F9EEDB;
 
   --sb-accent-danger: #A13527;
   --sb-on-accent-danger: #FAFCFB;
@@ -308,10 +308,10 @@
   --sb-state-hearing-tint: #DFEBF1;
   --sb-state-hearing-border: #285870;
 
-  --sb-state-thinking-accent: #62416A;
-  --sb-state-thinking-fg: #62416A;
-  --sb-state-thinking-tint: #EFE6F1;
-  --sb-state-thinking-border: #62416A;
+  --sb-state-thinking-accent: #2B4F6B;
+  --sb-state-thinking-fg: #2B4F6B;
+  --sb-state-thinking-tint: #E2ECF4;
+  --sb-state-thinking-border: #2B4F6B;
 
   --sb-state-acting-accent: #2C603D;
   --sb-state-acting-fg: #2C603D;
@@ -328,21 +328,21 @@
   --sb-state-muted-tint: #E2EAE8;
   --sb-state-muted-border: #506066;
 
-  --sb-state-error-accent: #7B5313;
-  --sb-state-error-fg: #7B5313;
-  --sb-state-error-tint: #F5ECD8;
-  --sb-state-error-border: #7B5313;
+  --sb-state-error-accent: #84520E;
+  --sb-state-error-fg: #84520E;
+  --sb-state-error-tint: #F9EEDB;
+  --sb-state-error-border: #84520E;
 
   /* Surfaces, Grain, Gradients & Frosted Chrome — Light */
-  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.08 0 0 0 0 0.12 0 0 0 0 0.14 0 0 0 0.50 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sb-grain-opacity: 0.046;
+  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.12' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.07 0 0 0 0 0.13 0 0 0 0 0.15 0 0 0 1.40 -0.24'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --sb-grain-opacity: 0.074;
   --sb-grain-size: 140px;
   --sb-grain-blend: multiply;
 
   --sb-grad-hero: radial-gradient(105% 80% at 18% 10%, #E0ECE8 0%, rgba(224,236,232,0) 56%), radial-gradient(90% 80% at 86% 16%, #E3EAF1 0%, rgba(227,234,241,0) 56%), radial-gradient(90% 75% at 62% 94%, #F2E8E3 0%, rgba(242,232,227,0) 60%), linear-gradient(180deg, #F2F5F4 0%, #E8EFED 100%);
   --sb-grad-rail: linear-gradient(172deg, #EAF0EE 0%, #E5ECE9 54%, #DCE5E2 100%);
   --sb-grad-card: linear-gradient(148deg, #FAFCFB 0%, #F1F6F4 62%, #E6EEEC 100%);
-  --sb-grad-accent-band: linear-gradient(125deg, #DCECE9 0%, #E3EAF1 50%, #EFE6F1 100%);
+  --sb-grad-accent-band: linear-gradient(125deg, #DCECE9 0%, #E3EAF1 50%, #E2ECF4 100%);
 
   --sb-frosted-bg: rgba(250, 252, 251, 0.80);
   --sb-frosted-blur: 18px;
@@ -382,17 +382,17 @@
   --sb-on-accent-primary: #FAFCFB;
   --sb-tint-primary: #DCECE9;
 
-  --sb-accent-secondary: #62416A;
+  --sb-accent-secondary: #2B4F6B;
   --sb-on-accent-secondary: #FAFCFB;
-  --sb-tint-secondary: #EFE6F1;
+  --sb-tint-secondary: #E2ECF4;
 
   --sb-accent-success: #2C603D;
   --sb-on-accent-success: #FAFCFB;
   --sb-tint-success: #DFEFE4;
 
-  --sb-accent-warning: #7B5313;
+  --sb-accent-warning: #84520E;
   --sb-on-accent-warning: #FAFCFB;
-  --sb-tint-warning: #F5ECD8;
+  --sb-tint-warning: #F9EEDB;
 
   --sb-accent-danger: #A13527;
   --sb-on-accent-danger: #FAFCFB;
@@ -414,10 +414,10 @@
   --sb-state-hearing-tint: #DFEBF1;
   --sb-state-hearing-border: #285870;
 
-  --sb-state-thinking-accent: #62416A;
-  --sb-state-thinking-fg: #62416A;
-  --sb-state-thinking-tint: #EFE6F1;
-  --sb-state-thinking-border: #62416A;
+  --sb-state-thinking-accent: #2B4F6B;
+  --sb-state-thinking-fg: #2B4F6B;
+  --sb-state-thinking-tint: #E2ECF4;
+  --sb-state-thinking-border: #2B4F6B;
 
   --sb-state-acting-accent: #2C603D;
   --sb-state-acting-fg: #2C603D;
@@ -434,20 +434,20 @@
   --sb-state-muted-tint: #E2EAE8;
   --sb-state-muted-border: #506066;
 
-  --sb-state-error-accent: #7B5313;
-  --sb-state-error-fg: #7B5313;
-  --sb-state-error-tint: #F5ECD8;
-  --sb-state-error-border: #7B5313;
+  --sb-state-error-accent: #84520E;
+  --sb-state-error-fg: #84520E;
+  --sb-state-error-tint: #F9EEDB;
+  --sb-state-error-border: #84520E;
 
-  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.08 0 0 0 0 0.12 0 0 0 0 0.14 0 0 0 0.50 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sb-grain-opacity: 0.046;
+  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.12' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.07 0 0 0 0 0.13 0 0 0 0 0.15 0 0 0 1.40 -0.24'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --sb-grain-opacity: 0.074;
   --sb-grain-size: 140px;
   --sb-grain-blend: multiply;
 
   --sb-grad-hero: radial-gradient(105% 80% at 18% 10%, #E0ECE8 0%, rgba(224,236,232,0) 56%), radial-gradient(90% 80% at 86% 16%, #E3EAF1 0%, rgba(227,234,241,0) 56%), radial-gradient(90% 75% at 62% 94%, #F2E8E3 0%, rgba(242,232,227,0) 60%), linear-gradient(180deg, #F2F5F4 0%, #E8EFED 100%);
   --sb-grad-rail: linear-gradient(172deg, #EAF0EE 0%, #E5ECE9 54%, #DCE5E2 100%);
   --sb-grad-card: linear-gradient(148deg, #FAFCFB 0%, #F1F6F4 62%, #E6EEEC 100%);
-  --sb-grad-accent-band: linear-gradient(125deg, #DCECE9 0%, #E3EAF1 50%, #EFE6F1 100%);
+  --sb-grad-accent-band: linear-gradient(125deg, #DCECE9 0%, #E3EAF1 50%, #E2ECF4 100%);
 
   --sb-frosted-bg: rgba(250, 252, 251, 0.80);
   --sb-frosted-blur: 18px;
@@ -487,9 +487,9 @@
   --sb-on-accent-primary: #0D1D1C;
   --sb-tint-primary: #172E2D;
 
-  --sb-accent-secondary: #CBA6D6;
+  --sb-accent-secondary: #94BEDE;
   --sb-on-accent-secondary: #1D1321;
-  --sb-tint-secondary: #2B2030;
+  --sb-tint-secondary: #1A2B38;
 
   --sb-accent-success: #87CC99;
   --sb-on-accent-success: #0E1F14;
@@ -519,10 +519,10 @@
   --sb-state-hearing-tint: #182B34;
   --sb-state-hearing-border: #8BC6DF;
 
-  --sb-state-thinking-accent: #CBA6D6;
-  --sb-state-thinking-fg: #CBA6D6;
-  --sb-state-thinking-tint: #2B2030;
-  --sb-state-thinking-border: #CBA6D6;
+  --sb-state-thinking-accent: #94BEDE;
+  --sb-state-thinking-fg: #94BEDE;
+  --sb-state-thinking-tint: #1A2B38;
+  --sb-state-thinking-border: #94BEDE;
 
   --sb-state-acting-accent: #87CC99;
   --sb-state-acting-fg: #87CC99;
@@ -544,8 +544,8 @@
   --sb-state-error-tint: #322714;
   --sb-state-error-border: #E3BA6D;
 
-  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.92 0 0 0 0 0.96 0 0 0 0 0.96 0 0 0 0.50 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sb-grain-opacity: 0.042;
+  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.12' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.90 0 0 0 0 0.96 0 0 0 0 0.96 0 0 0 1.32 -0.22'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --sb-grain-opacity: 0.064;
   --sb-grain-size: 140px;
   --sb-grain-blend: screen;
 

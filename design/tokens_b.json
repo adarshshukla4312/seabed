@@ -7,7 +7,10 @@
     "archetype": "Crisp High-Altitude Atmospheric Instrument",
     "tagline": "Zero point zero four milliseconds to let go.",
     "default_theme": "light",
-    "supports_themes": ["light", "dark"],
+    "supports_themes": [
+      "light",
+      "dark"
+    ],
     "kinetic_signature": "taut-wind-shear-lock"
   },
   "typography": {
@@ -223,15 +226,15 @@
       "accent_primary": "#1D5754",
       "on_accent_primary": "#FAFCFB",
       "tint_primary": "#DCECE9",
-      "accent_secondary": "#62416A",
+      "accent_secondary": "#2B4F6B",
       "on_accent_secondary": "#FAFCFB",
-      "tint_secondary": "#EFE6F1",
+      "tint_secondary": "#E2ECF4",
       "accent_success": "#2C603D",
       "on_accent_success": "#FAFCFB",
       "tint_success": "#DFEFE4",
-      "accent_warning": "#7B5313",
+      "accent_warning": "#84520E",
       "on_accent_warning": "#FAFCFB",
-      "tint_warning": "#F5ECD8",
+      "tint_warning": "#F9EEDB",
       "accent_danger": "#A13527",
       "on_accent_danger": "#FAFCFB",
       "tint_danger": "#F8E5E1",
@@ -260,13 +263,13 @@
       "accent_primary": "#7BCAC4",
       "on_accent_primary": "#0D1D1C",
       "tint_primary": "#172E2D",
-      "accent_secondary": "#CBA6D6",
+      "accent_secondary": "#94BEDE",
       "on_accent_secondary": "#1D1321",
-      "tint_secondary": "#2B2030",
+      "tint_secondary": "#1A2B38",
       "accent_success": "#87CC99",
       "on_accent_success": "#0E1F14",
       "tint_success": "#192F20",
-      "accent_warning": "#E3BA6D",
+      "accent_warning": "#E8BF6E",
       "on_accent_warning": "#211707",
       "tint_warning": "#322714",
       "accent_danger": "#F28F80",
@@ -309,16 +312,16 @@
       },
       "THINKING": {
         "light": {
-          "accent": "#62416A",
-          "fg": "#62416A",
-          "bg_tint": "#EFE6F1",
-          "border": "#62416A"
+          "accent": "#2B4F6B",
+          "fg": "#2B4F6B",
+          "bg_tint": "#E2ECF4",
+          "border": "#2B4F6B"
         },
         "dark": {
-          "accent": "#CBA6D6",
-          "fg": "#CBA6D6",
-          "bg_tint": "#2B2030",
-          "border": "#CBA6D6"
+          "accent": "#94BEDE",
+          "fg": "#94BEDE",
+          "bg_tint": "#1A2B38",
+          "border": "#94BEDE"
         }
       },
       "ACTING": {
@@ -365,16 +368,16 @@
       },
       "ERROR": {
         "light": {
-          "accent": "#7B5313",
-          "fg": "#7B5313",
-          "bg_tint": "#F5ECD8",
-          "border": "#7B5313"
+          "accent": "#84520E",
+          "fg": "#84520E",
+          "bg_tint": "#F9EEDB",
+          "border": "#84520E"
         },
         "dark": {
-          "accent": "#E3BA6D",
-          "fg": "#E3BA6D",
+          "accent": "#E8BF6E",
+          "fg": "#E8BF6E",
           "bg_tint": "#322714",
-          "border": "#E3BA6D"
+          "border": "#E8BF6E"
         }
       }
     }
@@ -382,30 +385,30 @@
   "surfaces": {
     "grain": {
       "type": "fractalNoise",
-      "base_frequency": 0.95,
-      "num_octaves": 2,
+      "base_frequency": 1.12,
+      "num_octaves": 3,
       "stitch_tiles": "stitch",
-      "alpha_matrix": 0.5,
-      "opacity_light": 0.046,
-      "opacity_dark": 0.042,
+      "alpha_matrix": 1.0,
+      "opacity_light": 0.074,
+      "opacity_dark": 0.064,
       "tile_size_px": 140,
       "blend_mode_light": "multiply",
       "blend_mode_dark": "screen",
-      "svg_data_uri": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.08 0 0 0 0 0.12 0 0 0 0 0.14 0 0 0 0.50 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E",
-      "svg_data_uri_dark": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.95' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.92 0 0 0 0 0.96 0 0 0 0 0.96 0 0 0 0.50 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"
+      "svg_data_uri": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.12' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.07 0 0 0 0 0.13 0 0 0 0 0.15 0 0 0 1.40 -0.24'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E",
+      "svg_data_uri_dark": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.12' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.90 0 0 0 0 0.96 0 0 0 0 0.96 0 0 0 1.32 -0.22'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"
     },
     "gradients": {
       "light": {
         "hero": "radial-gradient(105% 80% at 18% 10%, #E0ECE8 0%, rgba(224,236,232,0) 56%), radial-gradient(90% 80% at 86% 16%, #E3EAF1 0%, rgba(227,234,241,0) 56%), radial-gradient(90% 75% at 62% 94%, #F2E8E3 0%, rgba(242,232,227,0) 60%), linear-gradient(180deg, #F2F5F4 0%, #E8EFED 100%)",
         "chrome_rail": "linear-gradient(172deg, #EAF0EE 0%, #E5ECE9 54%, #DCE5E2 100%)",
         "card_wash": "linear-gradient(148deg, #FAFCFB 0%, #F1F6F4 62%, #E6EEEC 100%)",
-        "accent_band": "linear-gradient(125deg, #DCECE9 0%, #E3EAF1 50%, #EFE6F1 100%)"
+        "accent_band": "linear-gradient(125deg, #D6EAE6 0%, #DFECF4 52%, #E5EFEA 100%)"
       },
       "dark": {
-        "hero": "radial-gradient(105% 82% at 16% 10%, #152326 0%, rgba(21,35,38,0) 58%), radial-gradient(92% 78% at 86% 18%, #1F1B26 0%, rgba(31,27,38,0) 56%), radial-gradient(88% 72% at 54% 96%, #172126 0%, rgba(23,33,38,0) 62%), linear-gradient(180deg, #12181B 0%, #161E22 100%)",
+        "hero": "radial-gradient(105% 82% at 16% 10%, #15262A 0%, rgba(21,38,42,0) 58%), radial-gradient(92% 78% at 86% 18%, #182532 0%, rgba(24,37,50,0) 56%), radial-gradient(88% 72% at 54% 96%, #162328 0%, rgba(22,35,40,0) 62%), linear-gradient(180deg, #12181B 0%, #161E22 100%)",
         "chrome_rail": "linear-gradient(172deg, #1E272C 0%, #1A2226 55%, #151C20 100%)",
         "card_wash": "linear-gradient(148deg, #222C31 0%, #1C252A 60%, #172024 100%)",
-        "accent_band": "linear-gradient(125deg, #162928 0%, #19242E 52%, #251C2A 100%)"
+        "accent_band": "linear-gradient(125deg, #162B2A 0%, #182734 52%, #192A25 100%)"
       }
     },
     "frosted": {
@@ -471,7 +474,11 @@
     "linecap": "square",
     "linejoin": "miter",
     "optical_grid_px": 20,
-    "sizes_px": [16, 20, 24],
+    "sizes_px": [
+      16,
+      20,
+      24
+    ],
     "style": "precision-instrument-line"
   },
   "motion": {
@@ -490,7 +497,10 @@
       "drift_cycle": 2800
     },
     "interruptible": true,
-    "gpu_properties": ["transform", "opacity"],
+    "gpu_properties": [
+      "transform",
+      "opacity"
+    ],
     "reduced_motion": {
       "transition_ms": 0,
       "opacity_fade_ms": 40,
@@ -505,8 +515,8 @@
     "pill_border": "#6B818A",
     "pill_divider": "#6B818A",
     "text_primary": "#EFF4F3",
-    "text_secondary": "#B9C7CB",
-    "text_muted": "#9AAAB0",
+    "text_secondary": "#D2DFE2",
+    "text_muted": "#B5C5CB",
     "waveform_muted": "#80959D",
     "input_bg": "#1D272C",
     "input_fg": "#EFF4F3",
@@ -551,10 +561,10 @@
         "aura": "#64A7C4"
       },
       "THINKING": {
-        "accent": "#CBA6D6",
-        "badge_fg": "#D7B8E0",
-        "dot": "#CBA6D6",
-        "aura": "#A981B5"
+        "accent": "#94BEDE",
+        "badge_fg": "#A8CCE8",
+        "dot": "#94BEDE",
+        "aura": "#6E9EC2"
       },
       "ACTING": {
         "accent": "#87CC99",
@@ -575,10 +585,10 @@
         "aura": "#788C94"
       },
       "ERROR": {
-        "accent": "#E3BA6D",
-        "badge_fg": "#ECC882",
-        "dot": "#E3BA6D",
-        "aura": "#C49A4B"
+        "accent": "#E8BF6E",
+        "badge_fg": "#F0CD84",
+        "dot": "#E8BF6E",
+        "aura": "#C79C48"
       }
     },
     "overlay": {
@@ -594,7 +604,7 @@
       "response_bg": "#151D21",
       "response_fg": "#EFF4F3",
       "response_kinds": {
-        "ASK": "#E3BA6D",
+        "ASK": "#E8BF6E",
         "STOP": "#F28F80",
         "SAY": "#7BCAC4"
       },

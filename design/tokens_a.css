@@ -235,10 +235,10 @@
   --sb-hud-state-thinking-dot: #34546C;
   --sb-hud-state-thinking-aura: #4A6E8A;
 
-  --sb-hud-state-acting-accent: #7F5310;
-  --sb-hud-state-acting-badge: #734B0D;
-  --sb-hud-state-acting-dot: #7F5310;
-  --sb-hud-state-acting-aura: #9A691E;
+  --sb-hud-state-acting-accent: #8E520A;
+  --sb-hud-state-acting-badge: #804908;
+  --sb-hud-state-acting-dot: #8E520A;
+  --sb-hud-state-acting-aura: #B06E1B;
 
   --sb-hud-state-aborted-accent: #9E2D31;
   --sb-hud-state-aborted-badge: #8E2529;
@@ -266,7 +266,7 @@
   --sb-hud-ripple-outer: #295D4D;
   --sb-hud-response-bg: #F9F4EB;
   --sb-hud-response-fg: #1C1917;
-  --sb-hud-response-ask: #7F5310;
+  --sb-hud-response-ask: #8E520A;
   --sb-hud-response-stop: #9E2D31;
   --sb-hud-response-say: #295D4D;
   --sb-hud-toast-bg: #F9F4EB;
@@ -304,9 +304,9 @@
   --sb-on-accent-success: #FFFDF9;
   --sb-tint-success: #E2F0EA;
 
-  --sb-accent-warning: #7F5310;
+  --sb-accent-warning: #8E520A;
   --sb-on-accent-warning: #FFFDF9;
-  --sb-tint-warning: #F7ECD8;
+  --sb-tint-warning: #FBF0DC;
 
   --sb-accent-danger: #9E2D31;
   --sb-on-accent-danger: #FFFDF9;
@@ -334,10 +334,10 @@
   --sb-state-thinking-tint: #E4EDF4;
   --sb-state-thinking-border: #34546C;
 
-  --sb-state-acting-accent: #7F5310;
-  --sb-state-acting-fg: #7F5310;
-  --sb-state-acting-tint: #F7ECD8;
-  --sb-state-acting-border: #7F5310;
+  --sb-state-acting-accent: #8E520A;
+  --sb-state-acting-fg: #8E520A;
+  --sb-state-acting-tint: #FBF0DC;
+  --sb-state-acting-border: #8E520A;
 
   --sb-state-aborted-accent: #9E2D31;
   --sb-state-aborted-fg: #9E2D31;
@@ -355,15 +355,15 @@
   --sb-state-error-border: #963A14;
 
   /* Surfaces, Grain, Gradients & Frosted Chrome — Light */
-  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sb-grain-opacity: 0.055;
+  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.14 0 0 0 0 0.10 0 0 0 0 0.07 0 0 0 1.45 -0.25'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --sb-grain-opacity: 0.078;
   --sb-grain-size: 160px;
   --sb-grain-blend: multiply;
 
   --sb-grad-hero: radial-gradient(110% 85% at 14% 8%, #F5E6D6 0%, rgba(245,230,214,0) 56%), radial-gradient(95% 80% at 88% 18%, #E2ECE5 0%, rgba(226,236,229,0) 58%), radial-gradient(90% 75% at 52% 96%, #EDF1F4 0%, rgba(237,241,244,0) 62%), linear-gradient(180deg, #FAF6EE 0%, #F5EFE5 100%);
   --sb-grad-rail: linear-gradient(168deg, #F5EDE2 0%, #F1EAE0 52%, #EBE2D6 100%);
   --sb-grad-card: linear-gradient(142deg, #FFFDF9 0%, #FAF4EA 60%, #F2EAE0 100%);
-  --sb-grad-accent-band: linear-gradient(125deg, #F8E8DF 0%, #F7ECD8 48%, #E2F0EA 100%);
+  --sb-grad-accent-band: linear-gradient(125deg, #F8E8DF 0%, #FBF0DC 48%, #E2F0EA 100%);
 
   --sb-frosted-bg: rgba(255, 253, 249, 0.78);
   --sb-frosted-blur: 20px;
@@ -411,9 +411,9 @@
   --sb-on-accent-success: #FFFDF9;
   --sb-tint-success: #E2F0EA;
 
-  --sb-accent-warning: #7F5310;
+  --sb-accent-warning: #8E520A;
   --sb-on-accent-warning: #FFFDF9;
-  --sb-tint-warning: #F7ECD8;
+  --sb-tint-warning: #FBF0DC;
 
   --sb-accent-danger: #9E2D31;
   --sb-on-accent-danger: #FFFDF9;
@@ -440,10 +440,10 @@
   --sb-state-thinking-tint: #E4EDF4;
   --sb-state-thinking-border: #34546C;
 
-  --sb-state-acting-accent: #7F5310;
-  --sb-state-acting-fg: #7F5310;
-  --sb-state-acting-tint: #F7ECD8;
-  --sb-state-acting-border: #7F5310;
+  --sb-state-acting-accent: #8E520A;
+  --sb-state-acting-fg: #8E520A;
+  --sb-state-acting-tint: #FBF0DC;
+  --sb-state-acting-border: #8E520A;
 
   --sb-state-aborted-accent: #9E2D31;
   --sb-state-aborted-fg: #9E2D31;
@@ -460,15 +460,15 @@
   --sb-state-error-tint: #F8E6DC;
   --sb-state-error-border: #963A14;
 
-  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sb-grain-opacity: 0.055;
+  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.14 0 0 0 0 0.10 0 0 0 0 0.07 0 0 0 1.45 -0.25'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --sb-grain-opacity: 0.078;
   --sb-grain-size: 160px;
   --sb-grain-blend: multiply;
 
   --sb-grad-hero: radial-gradient(110% 85% at 14% 8%, #F5E6D6 0%, rgba(245,230,214,0) 56%), radial-gradient(95% 80% at 88% 18%, #E2ECE5 0%, rgba(226,236,229,0) 58%), radial-gradient(90% 75% at 52% 96%, #EDF1F4 0%, rgba(237,241,244,0) 62%), linear-gradient(180deg, #FAF6EE 0%, #F5EFE5 100%);
   --sb-grad-rail: linear-gradient(168deg, #F5EDE2 0%, #F1EAE0 52%, #EBE2D6 100%);
   --sb-grad-card: linear-gradient(142deg, #FFFDF9 0%, #FAF4EA 60%, #F2EAE0 100%);
-  --sb-grad-accent-band: linear-gradient(125deg, #F8E8DF 0%, #F7ECD8 48%, #E2F0EA 100%);
+  --sb-grad-accent-band: linear-gradient(125deg, #F8E8DF 0%, #FBF0DC 48%, #E2F0EA 100%);
 
   --sb-frosted-bg: rgba(255, 253, 249, 0.78);
   --sb-frosted-blur: 20px;
@@ -565,8 +565,8 @@
   --sb-state-error-tint: #3A2318;
   --sb-state-error-border: #F0A27A;
 
-  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.96 0 0 0 0 0.94 0 0 0 0 0.90 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  --sb-grain-opacity: 0.048;
+  --sb-grain-uri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.96 0 0 0 0 0.93 0 0 0 0 0.88 0 0 0 1.35 -0.22'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --sb-grain-opacity: 0.068;
   --sb-grain-size: 160px;
   --sb-grain-blend: soft-light;
 

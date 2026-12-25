@@ -7,7 +7,10 @@
     "archetype": "Warm Sunlit Editorial Atelier",
     "tagline": "One breath ahead of your hands.",
     "default_theme": "light",
-    "supports_themes": ["light", "dark"],
+    "supports_themes": [
+      "light",
+      "dark"
+    ],
     "kinetic_signature": "buoyant-canopy-flare"
   },
   "typography": {
@@ -259,9 +262,9 @@
       "accent_success": "#295D4D",
       "on_accent_success": "#FFFDF9",
       "tint_success": "#E2F0EA",
-      "accent_warning": "#7F5310",
+      "accent_warning": "#8E520A",
       "on_accent_warning": "#FFFDF9",
-      "tint_warning": "#F7ECD8",
+      "tint_warning": "#FBF0DC",
       "accent_danger": "#9E2D31",
       "on_accent_danger": "#FFFDF9",
       "tint_danger": "#F9E5E5",
@@ -353,10 +356,10 @@
       },
       "ACTING": {
         "light": {
-          "accent": "#7F5310",
-          "fg": "#7F5310",
-          "bg_tint": "#F7ECD8",
-          "border": "#7F5310"
+          "accent": "#8E520A",
+          "fg": "#8E520A",
+          "bg_tint": "#FBF0DC",
+          "border": "#8E520A"
         },
         "dark": {
           "accent": "#E8BD6F",
@@ -412,17 +415,17 @@
   "surfaces": {
     "grain": {
       "type": "fractalNoise",
-      "base_frequency": 0.9,
-      "num_octaves": 2,
+      "base_frequency": 0.82,
+      "num_octaves": 3,
       "stitch_tiles": "stitch",
-      "alpha_matrix": 0.55,
-      "opacity_light": 0.055,
-      "opacity_dark": 0.048,
+      "alpha_matrix": 1.0,
+      "opacity_light": 0.078,
+      "opacity_dark": 0.068,
       "tile_size_px": 160,
       "blend_mode_light": "multiply",
       "blend_mode_dark": "soft-light",
-      "svg_data_uri": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E",
-      "svg_data_uri_dark": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.96 0 0 0 0 0.94 0 0 0 0 0.90 0 0 0 0.55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"
+      "svg_data_uri": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.14 0 0 0 0 0.10 0 0 0 0 0.07 0 0 0 1.45 -0.25'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E",
+      "svg_data_uri_dark": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='matrix' values='0 0 0 0 0.96 0 0 0 0 0.93 0 0 0 0 0.88 0 0 0 1.35 -0.22'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"
     },
     "gradients": {
       "light": {
@@ -501,7 +504,11 @@
     "linecap": "round",
     "linejoin": "round",
     "optical_grid_px": 20,
-    "sizes_px": [16, 20, 24],
+    "sizes_px": [
+      16,
+      20,
+      24
+    ],
     "style": "organic-humanist-line"
   },
   "motion": {
@@ -520,7 +527,10 @@
       "drift_cycle": 3600
     },
     "interruptible": true,
-    "gpu_properties": ["transform", "opacity"],
+    "gpu_properties": [
+      "transform",
+      "opacity"
+    ],
     "reduced_motion": {
       "transition_ms": 0,
       "opacity_fade_ms": 60,
@@ -587,10 +597,10 @@
         "aura": "#4A6E8A"
       },
       "ACTING": {
-        "accent": "#7F5310",
-        "badge_fg": "#734B0D",
-        "dot": "#7F5310",
-        "aura": "#9A691E"
+        "accent": "#8E520A",
+        "badge_fg": "#804908",
+        "dot": "#8E520A",
+        "aura": "#B06E1B"
       },
       "ABORTED": {
         "accent": "#9E2D31",
@@ -624,7 +634,7 @@
       "response_bg": "#F9F4EB",
       "response_fg": "#1C1917",
       "response_kinds": {
-        "ASK": "#7F5310",
+        "ASK": "#8E520A",
         "STOP": "#9E2D31",
         "SAY": "#295D4D"
       },
