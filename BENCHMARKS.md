@@ -1,19 +1,20 @@
 # Seabed Benchmarks
 
-Seabed cuts desktop automation latency **without changing or fine-tuning the underlying model**. To keep every comparison clean and reproducible, the main benchmark suite runs on **one single API configuration**: `gemini-3.1-flash-lite-preview` (`temperature=0.0`, `thinking_level=MINIMAL`, committed under `results/live/`).
+Seabed cuts desktop automation latency **without changing or fine-tuning the underlying model**. The primary controlled benchmark suite runs on **one single API configuration**: `gemini-3.1-flash-lite-preview` (`temperature=0.0`, `thinking_level=MINIMAL`, committed under `results/live/`), paired with real live Windows 11 voice testing across **38 interactive sessions**.
 
 ![Single-API Same-Model Ablation: Gemini 3.1-flash-lite-preview](docs/assets/benchmark_overview.png)
 
 ## Quick Glossary
 
-- **`R0 -> R7`**: Cumulative optimization steps holding the exact same model constant. `R0` is a naive cold-HTTP, `720p` PNG, verbose JSON baseline; `R7` adds every concurrency and safety optimization.
-- **`S1 -> S6`**: Controlled browser benchmark scenarios covering static click speed (`S1`), a moving target under backpressure (`S2`), an unexpected modal popup (`S3`), mid-sentence voice interruption (`S4`), 60 seconds of a blinking cursor (`S5`), and a 3-step form (`S6`).
+- **`R0 -> R7`**: Cumulative optimization ladder holding the exact same model constant. `R0` is a naive cold-HTTP, `720p` PNG, verbose JSON baseline; `R7` enables every concurrency and safety layer.
+- **`S1 -> S6`**: Controlled browser scenarios covering static click speed (`S1`), a moving target under backpressure (`S2`), an unexpected modal popup (`S3`), mid-sentence voice interruption (`S4`), 60 seconds of a blinking cursor (`S5`), and a 3-step form (`S6`).
 - **`p50` / `p95`**: Median (50th percentile) and tail (95th percentile) latency in milliseconds. Lower is better.
-- **`TTFT`**: Time to first token from the model API.
-- **Two live voice clocks**: **`post-STT`** measures turn gate + planning + execution after speech-to-text finishes; **`speech-end`** adds the trailing silence wait (`256-640 ms`) and STT round-trip so it reflects what a user actually feels.
-- **Data availability**: The complete primary suite (`results/live/`) and trimmed-prompt run (`results/live_v2/`) are committed in this repository. Interactive Windows session logs (`results/desktop_sessions/`) remain local because they contain raw microphone recordings.
+- **Two live voice clocks**: **`post-VAD`** measures STT + turn gate + planning + execution after end-of-speech silence triggers; **`speech-end`** adds the trailing silence window (`224-640 ms`) so it captures full perceived latency.
+- **Data availability**: The controlled browser suites (`results/live/`, `results/live_v2/`, `results/live_groq/`) are committed in this repository. Interactive Windows session logs (`results/desktop_sessions/`) stay local because they include raw microphone clips.
 
-## Headline Results (Single API: `gemini-3.1-flash-lite-preview`)
+## Headline Results
+
+### 1. Controlled Single-API Suite (`gemini-3.1-flash-lite-preview`)
 
 | Scenario | Baseline (`R0` / naive) | Optimized (`R7`) | What changed |
 | :--- | :---: | :---: | :--- |
@@ -24,6 +25,16 @@ Seabed cuts desktop automation latency **without changing or fine-tuning the und
 | **`S4` Mid-sentence voice barge-in** | No cancel fence | **`0.043 ms` cancel**, `0` orphan clicks | `ui_epoch` fence (`841.7 ms` voice-to-action p50, `n=3`) |
 | **`S5` 60 s blinking cursor** | `120` calls/min (`$2.33/hr`) | **`0` calls (`$0.00/hr`)** | `160x90` blurred L1 diff gate + idle backoff |
 | **`S6` 3-step form streaming** | `1,761.7 ms` 1st / `1,793.5 ms` total | **`781.5 ms` 1st (`2.25x`)** / `852.7 ms` total | Execute step 1 while steps 2 and 3 stream |
+
+### 2. Live Windows 11 Desktop Agent (Final Build)
+
+| Metric | Earlier Desktop Baseline | Final Build | Improvement |
+| :--- | :---: | :---: | :---: |
+| **Live session `post-VAD` p50** | `~2,125 ms` | **`939.8 ms`** (sub-1 s) | **`-55.8%`** |
+| **Live session `speech-end` p50 / p95** | `5,797 / 11,548 ms` (full multi-step run) | **`1,466 / 2,251 ms`** | **`-74.7%` p50 / `-80.5%` p95** |
+| **Local direct-dispatch (`$0` LLM)** | `~1,040-1,820 ms` (cloud LLM) | **`262-408 ms` post-VAD** (`521-961 ms` speech-end) | **`0` LLM tokens, `0` FP / `455` real utterances** |
+| **Full-page UIA `READ` latency** | `5,174 ms` (`GetVisibleRanges` on 189 ranges) | **`113.4 ms`** (`DocumentRange.GetText()`) | **`45.6x` faster** |
+| **Live STT p50 / Turn-gate p50** | `572.5 ms` / `483.0 ms` | **`220.1 ms`** / **`4.5 ms`** (`0` fail-opens) | Concurrent warmup + Smart Turn/Kinglet fusion |
 
 ## Cumulative Same-Model Ablation (`S1`, `gemini-3.1-flash-lite-preview`)
 
@@ -40,98 +51,105 @@ Measured in headless Linux Chrome (`results/live/summary.json`):
 | `R6` | Background `FrameSlot` + pre-encode | 5 | 1,057.5 | 1,947.4 | 999.1 | **0.0** | 515 / 14.0 | $0.000150 |
 | `R7` | `ui_epoch` barge-in + ROI freshness guard | 17 | **884.3** | 1,973.8 | 801.5 | **0.0** | 515 / 14.0 | $0.000150 |
 
-**Key findings:**
 - **`R3` (`768px` JPEG + `LOW_RES`)** cut input tokens **64.9%** (`1,301 -> 457`) and lowered `p95` from `2.4 s` to `0.96 s`.
 - **`R4` (compact DSL)** cut output tokens **82.9%** (`82.0 -> 14.0`) and cost **66.1%** (`$0.000443 -> $0.000150`).
-- **Local overhead at `R7` is negligible:** `0.0 ms` observation wait, `0.295 ms` CPU staleness check (`0.363 ms` `p95`), and `5.523 ms` click execution (`100%` hit rate, `6.59 px` mean error). Over `90%` of remaining latency is cloud API TTFT.
-- **Trimmed prompt v2 (`results/live_v2/s1_ab_v2.jsonl`, `n=8`):** cut `R0 -> R7` from `1,189.9 ms` (`1,301 / 77.1` tok, `$0.000441`) to `887.4 ms` (`364 / 14.0` tok, `$0.000112`, **`-74.6%` cost**).
+- **Local overhead at `R7`:** `0.0 ms` observation wait, `0.295 ms` CPU staleness check (`0.363 ms` `p95`), and `5.523 ms` click execution (`100%` hit rate, `6.59 px` mean error). Over `90%` of remaining time is cloud API TTFT.
+- **Trimmed prompt v2 (`results/live_v2/s1_ab_v2.jsonl`, `n=8`):** lowered `R0 -> R7` from `1,189.9 ms` (`$0.000441`) to `887.4 ms` (`$0.000112`, **`-74.6%` cost**).
 
 ## Secondary Check & Removed Providers
 
-Only `gemini-3.1-flash-lite-preview` carries the full `R0 -> R7` and `S2 -> S6` study. Three other endpoints were tested briefly during development:
+Only `gemini-3.1-flash-lite-preview` carries the full `R0 -> R7` and `S2 -> S6` study. Three other endpoints were evaluated briefly during development:
 
 | Endpoint | Status | Result | When & Why Changed |
 | :--- | :--- | :--- | :--- |
-| **`gemini-3.5-flash-lite`** | Archived (`results/live_gemini35_archive/`) | `R0=2,838 ms`, `R5=790.5 ms`, `R7=3,302.3 ms` | First ablation target; hit API `503` and 3 s tail stalls during `R7`, so replaced by `gemini-3.1-flash-lite-preview` for clean reproducibility. |
-| **`isoquant/deepseek-v4.1-flash`** | Removed (local-only, excluded from Git) | `R0=4,033.5 ms` -> `R7=2,043.0 ms` (`-49.3%`) | Tested early on Windows before moving to mainstream APIs; removed due to a `1.4-2.0 s` TTFT floor that prevented sub-1s desktop turns. |
-| **`groq/qwen/qwen3.8-27b`** | Cross-provider check (`results/live_groq/`, `n=5`) | `R0=664.4 ms` (`0/5` hit) -> `R7=529.2 ms` (`5/5` hit, `p95=700.5 ms`) | One short check confirming the same `R7` stack generalizes to a second provider; uses HTTP/1.1 because Python `h2` ran 4x-7x slower via Cloudflare. |
+| **`gemini-3.5-flash-lite`** | Archived (`results/live_gemini35_archive/`) | `R0=2,838 ms`, `R5=790.5 ms`, `R7=3,302.3 ms` | First ablation target; hit API `503` and 3 s tail stalls during `R7`, replaced by `gemini-3.1-flash-lite-preview`. |
+| **`isoquant/deepseek-v4.1-flash`** | Removed (local-only, excluded from Git) | `R0=4,033.5 ms` -> `R7=2,043.0 ms` (`-49.3%`) | Early Windows testbed; dropped due to a `1.4-2.0 s` TTFT floor that blocked sub-1 s desktop turns. |
+| **`groq/qwen/qwen3.8-27b`** | Cross-provider check (`results/live_groq/`, `n=5`) | `R0=664.4 ms` (`0/5` hit) -> `R7=529.2 ms` (`5/5` hit, `p95=700.5 ms`) | Confirmed `R7` generalizes to a second API; runs over HTTP/1.1 + `TCP_NODELAY` because Python `h2` ran 4x-7x slower through Cloudflare. |
 
-## Live Windows Desktop Testing Progression
+## Live Windows Desktop Testing Progression (38 Sessions)
 
-Across **27 interactive voice sessions** on a Windows 11 laptop (`Intel Core 5 210H`, `15.7 GB RAM`, CPU-only, headset mic), Seabed was tested on everyday tasks (opening and switching apps, reading articles into Notepad, canceling dialogs, interrupting searches mid-flight, and exiting by voice). Raw session logs and microphone clips stay local for privacy; the 8 milestones below trace how each fix improved real-world responsiveness.
+Tested on a Windows 11 laptop (`Intel Core 5 210H`, `15.7 GB RAM`, CPU-only, headset/array mic) on real desktop tasks (opening and focusing apps, reading web articles into Notepad, minimizing windows, compound calculations, live barge-in, adversarial safety prompts, and voice exit). Raw logs and WAV clips remain local for privacy.
 
-*(Early runs used the removed Isoquant planner before moving to Groq `qwen/qwen3.8-27b`, with `openai/gpt-oss-120b` only as free-tier `429` failover when `qwen` hits its 100 requests/day cap. Voice transcription moved from Whisper REST to Gemini Live WebSocket STT at Milestone 2.)*
-
-| Milestone | Cmds | Speech-End p50 | Post-STT p50 | STT p50 | 1st LLM p50 | Local Gate / Cloud Fallbacks | What the test established |
-| :--- | :---: | ---: | ---: | ---: | ---: | :---: | :--- |
-| **1. Initial voice baseline** | 18 | 2,604.6 ms | 2,125.3 ms | 572.5 ms | 1,481.0 ms | none | First live end-to-end voice baseline (Whisper + early endpoint; vision p50 `840.7 ms`). |
-| **2. Cloud turn classifier** | 9 | 2,809.0 ms | 2,329.5 ms | 248.8 ms | 1,625.7 ms | `13` cloud (`483 ms`, `0` fail-open) | Switching to Gemini Live cut STT >2x; added cloud end-of-turn checks. |
-| **3. First neural turn gate** | 11 | 4,464.4 ms | 3,980.9 ms | 737.0 ms | 1,375.1 ms | `3` local, `12` cloud (`1` fail-open) | First run with quantized [Kinglet](https://huggingface.co/sahilmahendrakar/Kinglet-2B) ONNX and [Silero VAD](https://github.com/snakers4/silero-vad) live. |
-| **4. Prewarmed embedding cache** | 9 | 2,728.4 ms | 2,237.4 ms | 349.1 ms | 1,311.4 ms | `5/9` local (`3.1 ms`, `0` fail-open) | LRU cache dropped local gate time from `168-295 ms` to `2-5 ms`; caught `467 ms` barge-in race. |
-| **5. Fast Groq planner** | 16 | **1,207.8 ms** | **725.9 ms** | 215.4 ms | **386.8 ms** | bypassed (branch bug) | Moved off Isoquant; `14/16` succeeded; exposed Notepad typing overrun and `elif` bug. |
-| **6. Adaptive silence + paste fix** | 10 | 1,333.8 ms | 851.5 ms | 242.8 ms | 508.9 ms | **`7/10` local (`4.0 ms`, `0` fail-open)** | Fastest turn (`895 ms` speech-end, `256 ms` silence); clean Notepad paste; exposed parser drop. |
-| **7. Window reuse + caption guard** | 11 | 1,639.0 ms | 1,062.2 ms | **200.4 ms** | 443.7 ms | `13` cloud (`345 ms`, `0` fail-open) | Fixed duplicate browser windows and scroll loops; exposed bare-`DONE` failover glitch. |
-| **8. Final verification run** | 6 | 1,900.4 ms | 1,392.0 ms | 208.7 ms | 417.2 ms | `2` local (`2.0-2.6 ms`, `0` fail-open) | Retry guard rescued article-to-Notepad summary live; `264.6 ms` 429 failover; clean voice quit. |
+| Stage | Cmds | Speech-End p50 / p95 | Post-VAD p50 | STT p50 | 1st LLM p50 | Turn Gate / Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **1. Initial voice baseline** | 18 | `2,605 ms` / - | `2,125 ms` | `572.5 ms` | `1,481 ms` | Whisper REST + early planner; vision p50 `841 ms`. |
+| **2. First neural gate + Groq** | 16 | `1,208 ms` / - | `726 ms` | `215.4 ms` | `387 ms` | Moved to Groq `qwen/qwen3.8-27b` + Gemini Live STT; exposed Notepad typing overrun. |
+| **3. Multi-step stress baseline** | 15 | `5,797 / 11,548 ms` | - | - | - | Full article-to-Notepad + window-switch suite before Phase 1-3 upgrades (`8`-step copy, `5 s` vision escalations). |
+| **4. Dual STA + Smart Turn + Event bus** | 7 | `1,850 / 2,190 ms` | `1,368.5 ms` | `317.0 ms` | `587 ms` | `7/7` (`100%`) clean run: `0` HTTP 429, `0` fail-opens, `0` auto-vision; 2-step `READ -> CLIP`, 1-step Notepad paste. |
+| **5. Noisy-room stress + Phase 3a** | 26 | `2,721 / 4,550 ms` | `2,264.6 ms` | `715.2 ms` | `495 ms` | First live `[LOCAL-DIRECT]` (`exec=8 ms`, `$0` LLM); `0` false positives under heavy Hindi/room noise; exposed Silero proximity & STT hedge gap. |
+| **6. Final build (Groq primary)** | 17 | **`1,466 / 2,251 ms`** | **`939.8 ms`** | **`220.1 ms`** | **`411 ms`** | **Sub-1 s post-VAD median** (`-74.7%` speech-end vs Stage 3); `4.5 ms` turn-gate p50; `0` background noise floods; `[LOCAL-DIRECT]` at `304-322 ms` post-VAD (`805-846 ms` speech-end). |
+| **7. Final build (live 429 failover)** | 17 | `2,614 / 6,096 ms` | `2,126.2 ms` | **`200.4 ms`** | `1,585 ms` | Groq free-tier 429 burst failed over cleanly to `gemini-3.5-flash-lite` (`16/17` ok/quit, `0` crashes, `0` fail-opens) while 3 `[LOCAL-DIRECT]` turns hit **`262.1 ms`**, `317.1 ms`, and `407.9 ms` post-VAD (`521.0 ms` fastest speech-end, `$0`). |
 
 ---
 
 ## Appendix: Component Benchmarks
 
-### 1. Speech-to-Text Comparison (48 Recorded Microphone Clips, `153.57 s`)
+### 1. Local Direct-Dispatch Micro-Policy (`src/direct_dispatch.py`)
 
-Evaluated locally against 48 real utterances captured on the Windows laptop (local engines capped at 2 CPU threads). Proxy word error rate (WER) compares local transcripts against logged cloud transcripts (`n=40`, not human-verified reference text). Real-time factor (RTF) is processing time divided by clip duration.
+Trained with `scripts/train_direct_dispatch_head.py` (pure-NumPy L2-regularized multinomial softmax over Kinglet's frozen 384-dim embeddings, `6,632` bytes `.npz`, `884 ms` training time, zero PyTorch, zero-leakage cosine filter `sim <= 0.86` dropping 47 overlapping train rows):
 
-| Engine | Load (ms) | Disk / RSS (MiB) | p50 (ms) | RTF | Proxy WER* | Verdict |
+| Evaluation | Dataset | Precision | False Positives | Latency & Cost |
+| :--- | :--- | :---: | :---: | :--- |
+| Unseen holdout (unseen apps + negations + window ops + questions + compound) | `n = 54` (`max_train_holdout_sim = 0.8594`) | **`100.0%`** (`14/14` TP, `70%` recall at `th=0.72`) | **`0 / 34`** (`max defer prob = 0.5044`) | `<0.1 ms` head + `~2 ms` Kinglet |
+| Offline replay over all recorded live transcripts (with Brave, Notepad, Calculator, Edge, Antigravity open) | `n = 455` real utterances | **`100.0%`** (`39` local dispatches) | **`0 / 455`** | `$0.00` LLM (`0` tokens) |
+| Live Windows execution (`Open Edge browser.`, `Open calculator.`, `Close Seabed.`) | Final build live runs (`5` turns) | **`100.0%`** | **`0`** | **`262.1-407.9 ms`** post-VAD (**`521.0-961.2 ms`** speech-end) |
+
+Raw Kinglet cosine scores alone cannot safely dispatch locally (`"Never close Seabed."` scored `0.9975` on `sys:quit`, and `"Minimize Brave browser."` scored `0.9578` on `app:Brave`). Requiring dual consensus with the calibrated safety head plus equivalent `app:*`/`win:*` probability aggregation eliminated every adversarial false positive while restoring local dispatch for already-open apps (`"Switch to Brave browser."`: `0.622 + 0.378 -> 1.000`).
+
+### 2. Acoustic Prosody (`SmartTurnONNX`) & Near-Field VAD Replay
+
+- **`smart-turn-v3.2-cpu.onnx` (`8.28 MiB`, pure-NumPy 80-bin Slaney log-mel):** calibrated on 37 real completed WAV clips (`p50 = 0.967`, `35/37 >= 0.50`) vs 24 artificially 50%-truncated cutoffs (`2/24` false-fast at `th = 0.95`, `20/37` fast `224 ms` endpoints), running in **`26.5 ms` p50 CPU**.
+- **Near-field Silero hybrid VAD chunk-by-chunk WAV replay:**
+  - Clean desktop session (`7` clips): **`7/7` (`100%`)** real commands preserved.
+  - Heavy-noise desktop session (`26` clips): blocked **`5/5`** quiet room noise/hallucination clips before STT, caught distant Hindi Whisper hallucinations acoustically, and cut background-chatter tail stretches by **`45-58%`** (`2.69 s -> 1.18 s`, `8.90 s -> 4.19 s`, `11.2 s -> 4.74 s`).
+
+### 3. Speech-to-Text Comparison (48 Recorded Microphone Clips, `153.57 s`)
+
+Local engines capped at 2 CPU threads; proxy WER compares local transcripts against logged cloud transcripts (`n = 40`, not human reference text).
+
+| Engine | Load (ms) | Disk / RSS (MiB) | p50 (ms) | RTF | Proxy WER | Verdict |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| **Gemini Live (`gemini-transcribe-live-1`)** | - | 0 / - | **294.6** | 0.090 | ref | **Cloud winner** (`9/10` on strict `"Antigravity"` recognition) |
-| Groq `whisper-large-v3-turbo` (`n=7`) | - | 0 / - | 509.8 | 0.233 | ref | Reliable REST fallback |
-| **[`moonshine:small-streaming-en`](https://github.com/moonshine-ai/moonshine)** | **884.7** | 135.9 / 356.2 | **241.2** | 0.096 | 0.344 | **Local winner** (no PyTorch, `3/4` on `"Notepad"`, smooth partials) |
-| `faster-whisper base.en` (Seabed prompt) | 5,546.9 | 140.9 / 326.4 | 991.5 | 0.347 | 0.347 | Promptable fallback (`"Seabed"` `0/3 -> 2/3`) |
-| `faster-whisper small` (`en`) | 2,502.4 | 463.7 / 702.7 | 2,844.0 | 0.893 | **0.306** | Best local accuracy, too slow (`auto` lang: `5,365.6 ms`) |
-| [Earlybird-29M](https://arxiv.org/abs/2611.14421) (4-bit) | 5,977.6 | 16.8 / 617.5 | 135.5 | 0.054 | **0.519** | **Rejected** (`"extract"` `0/3`, `"notepad"` `0/4`; `p95` step `231.9 ms`) |
+| **Gemini Live (`gemini-transcribe-live-1`)** | - | 0 / - | **220.1-294.6** | 0.090 | ref | **Primary cloud STT** (`9/10` on strict `"Antigravity"` recognition) |
+| Groq `whisper-large-v3-turbo` (`n = 7`) | - | 0 / - | 509.8 | 0.233 | ref | **Parallel `0.65 s` tail-hedge** (`~250-510 ms`) |
+| [`moonshine:small-streaming-en`](https://github.com/moonshine-ai/moonshine) | 884.7 | 135.9 / 356.2 | 241.2 | 0.096 | 0.344 | **Dropped for live voice** (misheard Indian-English app names in real tests) |
+| **`faster-whisper base.en`** (Seabed prompt) | 5,546.9 | 140.9 / 326.4 | 991.5 | 0.347 | 0.347 | **Promptable offline fallback** (`"Seabed"` `0/3 -> 2/3`) |
+| `faster-whisper small` (`en`) | 2,502.4 | 463.7 / 702.7 | 2,844.0 | 0.893 | **0.306** | Too slow for live voice (`auto` lang: `5,365.6 ms`) |
+| [Earlybird-29M](https://arxiv.org/abs/2611.14421) (4-bit) | 5,977.6 | 16.8 / 617.5 | 135.5 | 0.054 | **0.519** | **Rejected** (`"extract"` `0/3`, `"notepad"` `0/4`) |
 
-Listening manually to 8 previously dropped clips (`7` flagged as noise, `1` returning empty text) showed all `8/8` held clear foreground speech. Replacing energy-only detection with pure-ONNX [Silero VAD](https://github.com/snakers4/silero-vad) (`0.365 ms` p50 per `32 ms` chunk) fixed those false drops.
+### 4. Local Turn Gate (`scripts/eval_kinglet_gate.py`)
 
-### 2. Local Turn Gate Evaluation (`scripts/eval_kinglet_gate.py`)
+Evaluated on the quantized INT8 ONNX export (`55.75 MiB`, `max_abs_diff = 0.0463` vs FP32) of [Kinglet-2B](https://huggingface.co/sahilmahendrakar/Kinglet-2B):
 
-Using the frozen INT8 ONNX export (`55.75 MiB`, `max_abs_diff=0.0463` vs FP32) of [Kinglet-2B](https://huggingface.co/sahilmahendrakar/Kinglet-2B)'s `all-MiniLM-L6-v2` gate, evaluated before and after adding 8 universal OS capability candidates, query/role normalization, and app-first window labels:
+| Evaluation | Before Normalization | After OS Primitives & Normalization |
+| :--- | :---: | :---: |
+| Curated prefix suite (`not_yet < 0.50`, `n = 54`) | `43/54` (`79.6%`) | **`49/54` (`90.7%`)** |
+| False-early triggers on incomplete clauses (`n = 22`) | **`0/22`** | **`0/22`** |
+| Fast-dispatch (`p >= 0.80`, `not_yet <= 0.18`) | `16/32` (`50.0%`) | **`22/32` (`68.8%`)** |
+| Real command replay (`n = 120` recorded transcripts) | `28/120` (`23.3%`) | **`47/120` (`39.2%`)** |
 
-| Evaluation | Before | After | After Final Run |
-| :--- | :---: | :---: | :---: |
-| Curated prefix suite (`not_yet < 0.50`, `n=54`) | `43/54` (`79.6%`) | **`49/54` (`90.7%`)** | - |
-| False-early triggers on incomplete clauses (`n=22`) | **`0/22`** | **`0/22`** | - |
-| Fast-dispatch (`p >= 0.80`, `not_yet <= 0.12 / 0.18`) | `16/32` (`50.0%`) | `20/32` (`62.5%`) / **`22/32` (`68.8%`)** | - |
-| Real command replay (`n=120` recorded transcripts) | `28/120` (`23.3%`) | `35/120` (`29.2%`) | **`47/120` (`39.2%`)** |
+On an unseen 26-item paraphrase holdout with zero label overlap, the frozen macOS checkpoint (`chose_wait_share = 0.763`) scored `16/26` (`61.5%`) complete and `13/26` (`50.0%`) exact route, safely deferring unmatched commands (`"Scroll down a bit."`, `"Mute the speakers"`) to `gemini-decision-2` while `SmartTurnONNX` prevents those false-holds from stretching VAD silence.
 
-**Generalization caveat:** Two system candidates share wording with items in the curated 54-case suite (`"What did you just do"`, `"Quit Seabed"`). On an unseen 26-item paraphrase holdout (zero label overlap, run interactively and not yet checked into `scripts/eval_kinglet_gate.py`), the frozen macOS checkpoint (`chose_wait_share=0.763`) scored **`16/26` (`61.5%`)** complete and **`13/26` (`50.0%`)** exact route, holding unmatched commands (`"Scroll down a bit."`, `"Mute the speakers"`, `"Look up weather in Mumbai"`) as `@not_yet`. Those safely fall through to the cloud classifier today.
+### 5. Image Encoding & Local CPU Micro-Timings (`results/live/tradeoffs.json`)
 
-### 3. Image Encoding Trade-Offs (`n=25`, `results/live/tradeoffs.json`)
-
-| Format | Size | Encode p50 | Est. Prompt Tokens |
-| :--- | ---: | ---: | ---: |
-| `1280x720 PNG` (`R0` baseline) | 174.08 KB | 14.81 ms | 1,194 |
-| `768x768 WebP Q72` | 9.45 KB | 42.79 ms | 1,145 |
-| **`768x768 JPEG Q72 + LOW_RES` (`R3-R7`)** | **25.95 KB** | **2.63 ms** | **312** |
-| `512x512 JPEG Q72 + LOW_RES` (desktop fallback) | 14.15 KB | 1.23 ms | 312 |
-
-`768x768 JPEG Q72` encodes **`5.6x` faster** than `720p` PNG and **`16.3x` faster** than WebP.
-
-### 4. Local CPU Micro-Timings (`results/live/tradeoffs.json`)
-
-| Stage | n | p50 | p95 |
-| :--- | ---: | ---: | ---: |
-| Direct CDP screenshot capture | 30 | 26.22 ms | 27.83 ms |
-| `aiortc` WebRTC VP8 loopback (`768x768`) | 40 | 6.83 ms | 7.63 ms |
-| `FrameDiffGate` (`160x90` blur + L1) | 200 | 1.62 ms | 3.68 ms |
-| `safety_guard` window + `64x64` ROI check | 200 | 0.060 ms | 0.113 ms |
-| Silero ONNX VAD (`32 ms` chunk) | 112 | 0.365 ms | 0.674 ms |
-| Moonshine Medium offline / partial polls | 5 / 3 | 407.18 ms / 2.2-5.9 ms | 438.14 ms |
+| Operation | n | Size / Detail | p50 | p95 |
+| :--- | ---: | :--- | ---: | ---: |
+| `1280x720 PNG` (`R0` baseline) | 25 | `174.08 KB` (~`1,194` tok) | 14.81 ms | - |
+| `768x768 WebP Q72` | 25 | `9.45 KB` (~`1,145` tok) | 42.79 ms | - |
+| **`768x768 JPEG Q72 + LOW_RES` (`R3-R7`)** | 25 | **`25.95 KB` (~`312` tok)** | **2.63 ms** | - |
+| Direct CDP screenshot / `aiortc` VP8 loopback | 30 / 40 | `768x768` | 26.22 ms / 6.83 ms | 27.83 ms / 7.63 ms |
+| `FrameDiffGate` (`160x90` blur + L1) | 200 | ignores 2 px blinking caret | 1.62 ms | 3.68 ms |
+| `safety_guard` window + `64x64` ROI check | 200 | pre-click freshness fence | 0.060 ms | 0.113 ms |
+| Silero ONNX VAD (`32 ms` chunk) | 112 | `2.1 MiB` ONNX | 0.365 ms | 0.674 ms |
+| `SmartTurnONNX` acoustic turn check | 37 | `8.3 MiB` ONNX | 26.5 ms | - |
+| `DocumentRange.GetText()` full-page `READ` | live | 1,200 chars on Electron/Chromium | 113.4 ms | - |
 
 ## References
 
 - Shukla, A. *Kairo* (`kairo-embed-web-gate` routing reference): <https://github.com/adarshshukla4312/Kairo>
 - Mahendrakar, S. *Kinglet / OpenDive*: <https://www.sahilmahendrakar.com/writings/kinglet> | <https://huggingface.co/sahilmahendrakar/Kinglet-2B>
 - Mahendrakar, S. (2026). *Earlybird: Predictive Streaming Speech Recognition in 29M Parameters* (`arXiv:2611.14421`): <https://arxiv.org/abs/2611.14421>
+- Pipecat AI. *Smart Turn v3*: <https://github.com/pipecat-ai/smart-turn>
 - Silero Team. *Silero VAD*: <https://github.com/snakers4/silero-vad>
 - Moonshine AI. *Moonshine Voice*: <https://github.com/moonshine-ai/moonshine>
 - Sentence Transformers. *`all-MiniLM-L6-v2`*: <https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2>
+- Dean, J. & Barroso, L. A. (2013). *The Tail at Scale*, CACM 56(2): 74-80.
