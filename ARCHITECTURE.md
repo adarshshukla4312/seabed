@@ -116,7 +116,7 @@ Both themes enforce `>= 4.5:1` contrast, show real-time 18-bar audio waveforms, 
 | `src/smart_turn.py` | Pure-NumPy Whisper Slaney log-mel extractor and `SmartTurnONNX` acoustic prosody detector (`smart-turn-v3.2-cpu.onnx`) |
 | `src/kinglet_gate.py` | Quantized INT8 ONNX turn and candidate gate with LRU embedding cache and `encode_query()` |
 | `src/direct_dispatch.py` | Calibrated local safety verifier (`direct_dispatch_head.npz`) with dual consensus and equivalent `app:*`/`win:*` probability aggregation |
-| `src/turn_classifier.py` | Cloud end-of-turn and barge-in intent classifier (`gemini-decision-2` / Drex, fail-open) |
+| `src/turn_classifier.py` | Cloud end-of-turn and barge-in intent classifier (`gemini-decision-2`, fail-open) |
 | `src/dsl.py` | Compact DSL grammar (`C`, `T`, `K`, `L`, `READ`, `CLIP`, `FOCUS`, `WINOP`, `SAY`, `ASK`, `QUIT`) and streaming `LineParser` |
 | `src/executor.py` | UIA-pattern-first execution with DPI-aware Win32 `SendInput`, clipboard-preserving `Ctrl+V`, and UTF-16LE fallback |
 | `src/safety_guard.py` | Window identity + `64x64` blurred ROI freshness checks + optional DOM label verification |

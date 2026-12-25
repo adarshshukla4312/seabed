@@ -63,13 +63,7 @@ Verify all 96 unit, regression, and UI design tests with zero API keys:
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -q
 ```
 
-Preview the **Stratosphere Freefall** (`b`, default) or **Canopy Daylight** (`a`) floating HUD locally without clicking, typing, or setting API keys (uses zero-key Google Web Speech or the pill's inline text bar):
-
-```powershell
-.\.venv\Scripts\python.exe -m src.seabed_app --dry-run --stt google --hud-variant b
-```
-
-Inspect both UI themes, SVG logos, and all 24 recorded interaction GIFs in the local review studio (`http://127.0.0.1:8782/`):
+Inspect both UI themes (**Stratosphere Freefall** vs **Canopy Daylight**), vector SVG logos, and all 24 recorded interaction GIFs in the local review studio (`http://127.0.0.1:8782/`):
 
 ```powershell
 .\.venv\Scripts\python.exe -m demo.ab_studio
@@ -79,7 +73,7 @@ Inspect both UI themes, SVG logos, and all 24 recorded interaction GIFs in the l
 
 Open `.env` (already pre-configured with `CUA_PROVIDER=groq`, `CUA_MODEL=qwen/qwen3.8-27b`, `TURN_CLASSIFIER_PROVIDER=gemini`, `TURN_CLASSIFIER_MODEL=gemini-decision-2`) and add two free-tier API keys (never commit `.env`):
 - `GROQ_API_KEY`: primary planner (`qwen/qwen3.8-27b`), failover (`openai/gpt-oss-120b`), and `0.65 s` parallel STT tail hedge (`whisper-large-v3-turbo`).
-- `GEMINI_API_KEY` (or `GOOGLE_AI_STUDIO_API`): Gemini Live streaming STT (`gemini-transcribe-live-1`), cloud turn classifier (`gemini-decision-2`), and vision fallback (`gemini-3.5-flash-lite`).
+- `GEMINI_API_KEY`: Gemini Live streaming STT (`gemini-transcribe-live-1`), cloud turn classifier (`gemini-decision-2`), and vision fallback (`gemini-3.5-flash-lite`).
 
 #### Local CPU ONNX models (optional, zero PyTorch, stored under `.cache/models/`)
 
@@ -99,7 +93,15 @@ Seabed runs immediately with cloud turn classification if you skip the local mod
    .\.venv\Scripts\python.exe scripts\train_direct_dispatch_head.py
    ```
 
-#### Launch and inspect a live session
+#### Launch, dry-run preview, and session review
+
+Preview the floating HUD with Gemini Live STT without sending real clicks or keystrokes (`--dry-run`):
+
+```powershell
+.\.venv\Scripts\python.exe -m src.seabed_app --dry-run --stt gemini-live --hud-variant b
+```
+
+Launch the live Windows voice agent:
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.seabed_app --stt gemini-live --turn-gate auto --hud-variant b
@@ -114,8 +116,8 @@ After exiting (say *"Close Seabed"* or click `×`), inspect per-phase timings, s
 Key CLI flags:
 - `--hud-variant {a,b}` selects the floating HUD theme: `b` (**Stratosphere Freefall**, default chamfered obsidian avionics chassis with Altimeter Slipstream Wing logo, 18-bar FFT peak-hold waveform, and Ripcord Rose STOP keycap) or `a` (**Canopy Daylight**, warm paper editorial theme).
 - `--dry-run` previews HUD state and overlay targets without sending real clicks or keystrokes.
-- `--stt {auto,gemini-live,gemini,groq,google,whisper}` selects the speech-to-text backend (`auto` uses `gemini-live` with a `0.65 s` parallel Groq Turbo hedge and local `faster-whisper` offline fallback).
-- `--turn-gate {auto,kinglet,drex,gemini,off}` controls local vs cloud end-of-turn classification.
+- `--stt {auto,gemini-live,gemini,groq,whisper}` selects the speech-to-text backend (`auto` uses `gemini-live` with a `0.65 s` parallel Groq Turbo hedge and local `faster-whisper` offline fallback).
+- `--turn-gate {auto,kinglet,gemini,off}` controls local vs cloud end-of-turn classification.
 - `--no-smart-turn` / `--no-direct-dispatch` / `--no-record-audio` disable acoustic prosody tuning, local `$0` fast-path execution, or local 16 kHz WAV clip recording under `results/desktop_sessions/`.
 
 ### 4. Reproduce the `S1`-`S6` / `R0`-`R7` browser benchmarks
@@ -127,7 +129,7 @@ Run the zero-cost mock SSE dry-run on Windows or Linux:
 .\.venv\Scripts\python.exe -m benchmark.analyze --input-dir results/dry_run
 ```
 
-Run the live single-API suite (`gemini-3.1-flash-lite-preview`, requires `GEMINI_API_KEY` or `GOOGLE_AI_STUDIO_API`) and open the split-screen latency dashboard (`http://127.0.0.1:8780/`):
+Run the live single-API suite (`gemini-3.1-flash-lite-preview`, requires `GEMINI_API_KEY`) and open the split-screen latency dashboard (`http://127.0.0.1:8780/`):
 
 ```powershell
 $env:CUA_PROVIDER="gemini"; $env:CUA_MODEL="gemini-3.1-flash-lite-preview"
