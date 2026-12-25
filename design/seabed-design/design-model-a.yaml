@@ -1,0 +1,340 @@
+name: "Seabed Canopy Daylight"
+variant: "a"
+variant_label: "Canopy Daylight"
+philosophy: "Warm editorial flight-deck paper meets buoyant skydive spatial craft. Expressive serif headlines, cobalt sky contrast, coral canopy highlights, tactile keycaps, and buoyant thermal spring physics."
+primary_mode: "light"
+brand_domain: "real-time voice-steerable Windows computer-use agent"
+brand_type: "ui-rich"
+mono_for_code: true
+mono_for_metrics: true
+
+# ── PRIMITIVES ── Raw scales derived for Version A ("Canopy Daylight")
+primitives:
+  colors:
+    neutral: # Warm cream paper & deep stratosphere ink
+      50: "#FFFCEA"
+      100: "#F7F3E3"
+      200: "#EDE7D1"
+      300: "#DFD7BA"
+      400: "#9C9480"
+      500: "#6B6556"
+      600: "#4A453B"
+      700: "#334155"
+      800: "#1E293B"
+      900: "#111827"
+      950: "#0B101B"
+    brand: # Cobalt Sky (#3139FB)
+      50: "#EEF0FF"
+      100: "#DCE0FF"
+      200: "#BAC2FE"
+      300: "#8F9BFD"
+      400: "#6070FC"
+      500: "#3139FB"
+      600: "#242AD9"
+      700: "#1B20B2"
+      800: "#15198A"
+      900: "#0F1266"
+      950: "#090B42"
+    coral: # Signal Coral (#FF5A36) — canopy apex & ripcord highlight
+      50: "#FFF1ED"
+      100: "#FFE0D6"
+      500: "#FF5A36"
+      600: "#E04422"
+      900: "#6E1D0C"
+    red:
+      50: "#FEF2F2"
+      500: "#E5484D"
+      900: "#7F1D1D"
+    green: # Canopy Mint (#10B981)
+      50: "#ECFDF5"
+      500: "#10B981"
+      900: "#064E3B"
+    amber: # Thermal Amber (#F59E0B)
+      50: "#FFFBEB"
+      500: "#F59E0B"
+      900: "#78350F"
+  spacing: [0, 2, 4, 8, 12, 16, 20, 24, 32, 48, 64, 96]
+  radii: [0, 4, 8, 14, 24, 32, 999]
+
+# ── SEMANTIC TOKENS ──
+tokens:
+  colors:
+    light:
+      background: "{neutral.50}"
+      paper_pure: "#FFFFFF"
+      surface1: "{neutral.100}"
+      surface2: "{neutral.200}"
+      surface3: "{neutral.300}"
+      ink_band: "{neutral.900}"
+      border: "{neutral.200}"
+      border_visible: "{neutral.300}"
+      text1: "{neutral.900}"
+      text2: "{neutral.600}"
+      text3: "{neutral.500}"
+      text4: "{neutral.400}"
+      accent: "{brand.500}"
+      accent_hover: "{brand.600}"
+      accent_subtle: "{brand.50}"
+      coral: "{coral.500}"
+      coral_subtle: "{coral.50}"
+    dark:
+      background: "{neutral.950}"
+      paper_pure: "{neutral.900}"
+      surface1: "{neutral.900}"
+      surface2: "{neutral.800}"
+      surface3: "{neutral.700}"
+      ink_band: "{neutral.50}"
+      border: "{neutral.800}"
+      border_visible: "{neutral.700}"
+      text1: "{neutral.50}"
+      text2: "{neutral.300}"
+      text3: "{neutral.400}"
+      text4: "{neutral.500}"
+      accent: "{brand.400}"
+      accent_hover: "{brand.300}"
+      accent_subtle: "{brand.950}"
+      coral: "{coral.500}"
+      coral_subtle: "{coral.900}"
+    success: "{green.500}"
+    warning: "{amber.500}"
+    error: "{red.500}"
+    success_bg: { light: "{green.50}", dark: "{green.900}" }
+    warning_bg: { light: "{amber.50}", dark: "{amber.900}" }
+    error_bg:   { light: "{red.50}",   dark: "{red.900}" }
+
+  spacing:
+    none: 0
+    2xs: 2
+    xs: 4
+    sm: 8
+    md: 16
+    lg: 24
+    xl: 32
+    2xl: 48
+    3xl: 64
+    4xl: 96
+
+  radii:
+    none: 0
+    element: 4
+    control: 8
+    component: 14
+    featured: 24
+    container: 32
+    pill: 999
+
+  typography:
+    display:
+      family: "Newsreader"
+      fallback: "Georgia, 'Times New Roman', serif"
+      size: "68px"
+      weight: 500
+      line_height: 1.04
+      letter_spacing: "-0.04em"
+    heading:
+      family: "Newsreader"
+      fallback: "Georgia, serif"
+      size: "36px"
+      weight: 500
+      line_height: 1.15
+      letter_spacing: "-0.03em"
+    subheading:
+      family: "Hanken Grotesk"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "20px"
+      weight: 600
+      line_height: 1.3
+      letter_spacing: "-0.015em"
+    body:
+      family: "Hanken Grotesk"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "15px"
+      weight: 400
+      line_height: 1.55
+      letter_spacing: "0em"
+    body_sm:
+      family: "Hanken Grotesk"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "13.5px"
+      weight: 400
+      line_height: 1.5
+      letter_spacing: "0em"
+    caption:
+      family: "IBM Plex Mono"
+      fallback: "ui-monospace, Consolas, monospace"
+      size: "12px"
+      weight: 500
+      line_height: 1.4
+      letter_spacing: "0.02em"
+    label:
+      family: "IBM Plex Mono"
+      fallback: "ui-monospace, Consolas, monospace"
+      size: "11px"
+      weight: 600
+      line_height: 1.3
+      letter_spacing: "0.14em"
+      text_transform: "uppercase"
+    mono:
+      family: "IBM Plex Mono"
+      fallback: "ui-monospace, Consolas, monospace"
+      size: "12.5px"
+      weight: 500
+
+  elevation:
+    strategy: "tactile-paper"
+    light:
+      level1: "0 2px 6px rgba(17, 24, 39, 0.06), 0 1px 0 rgba(17, 24, 39, 0.08)"
+      level2: "0 10px 28px rgba(17, 24, 39, 0.10), 0 2px 6px rgba(49, 57, 251, 0.08)"
+      level3: "0 24px 60px rgba(17, 24, 39, 0.18), 0 4px 14px rgba(17, 24, 39, 0.08)"
+    dark:
+      level1: "0 2px 8px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 252, 234, 0.06)"
+      level2: "0 14px 34px rgba(0, 0, 0, 0.50), inset 0 1px 0 rgba(255, 252, 234, 0.08)"
+      level3: "0 28px 68px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 252, 234, 0.08)"
+
+  motion:
+    personality: "Thermals & Canopy Flare — buoyant spring deceleration with gentle tactile lift"
+    easing_standard: "cubic-bezier(0.23, 1, 0.32, 1)"
+    easing_canopy_flare: "cubic-bezier(0.22, 1.24, 0.36, 1)"
+    easing_exit: "cubic-bezier(0.4, 0, 1, 1)"
+    duration_fast: "160ms"
+    duration_normal: "240ms"
+    duration_emphasis: "360ms"
+    reduced_motion: "opacity-and-color-only, zero spatial translation"
+
+  hero_stage:
+    preset: "painterly-no-hero"
+    observed_style:
+      description: "Warm cream editorial paper sky bleeding into a scalloped horizon tear over a deep stratosphere ink band (#111827), framed with tactile keycap chips and generous breathing room."
+      where_used: ["landing hero", "horizon section transition", "final CTA"]
+    background:
+      medium: "painterly"
+      color_mode: "palette"
+      saturation: "muted"
+      light_source: "top-left"
+      falloff: "soft"
+      vignette: "off"
+      texture: "paper"
+      motion: "static"
+      intensity: "subtle"
+      safe_zone: "full-bleed"
+      color_palette: ["#FFFCEA", "#F7F3E3", "#3139FB", "#FF5A36", "#111827"]
+    hero:
+      subject: "none"
+    relation:
+      type: "flat"
+      bleed: 0
+    disclaimer: "Rendered via pure inline SVG scalloped horizon cuts and CSS radial paper washes; zero external bitmap assets."
+
+  iconography:
+    observed_style:
+      description: "Warm rounded humanist 1.75px strokes with buoyant open terminals, matching Newsreader/Hanken Grotesk curvature."
+      stroke_weight: "regular"
+      corner_treatment: "soft"
+      fill_style: "outline"
+      form_language: "humanist"
+      visual_density: "balanced"
+    fallback_kit:
+      name: "Phosphor"
+      weight: "regular"
+      match_score: "high"
+      match_reasoning: "Phosphor regular provides rounded humanist terminals and balanced stroke proportions that pair naturally with Hanken Grotesk and Newsreader without cold corporate rigidity. Rendered strictly as self-contained inline SVG glyphs in HTML views."
+      cdn: "inline-svg-only"
+      icon_class_prefix: "sb-icon-a-"
+    disclaimer: "All UI icons in Seabed Version A are rendered as 100% self-contained inline SVG glyphs styled after Phosphor regular—zero external CDN icon requests."
+
+components:
+  button_primary:
+    source: "observed"
+    background: "{brand.500}"
+    color: "#FFFFFF"
+    padding: "11px 20px"
+    radius: "{radii.pill}"
+    font_weight: 600
+    border: "1.5px solid {neutral.900}"
+    shadow: "0 3px 0 {neutral.900}"
+    hover: { background: "{brand.600}", transform: "translateY(-1px)" }
+    active: { transform: "translateY(2px)", shadow: "0 1px 0 {neutral.900}" }
+  button_secondary:
+    source: "observed"
+    background: "{neutral.100}"
+    color: "{neutral.900}"
+    padding: "11px 20px"
+    radius: "{radii.pill}"
+    font_weight: 600
+    border: "1.5px solid {neutral.900}"
+    hover: { background: "{neutral.200}" }
+  button_ghost:
+    source: "derived"
+    background: "transparent"
+    color: "{neutral.900}"
+    padding: "10px 16px"
+    radius: "{radii.pill}"
+    border: "1.5px solid transparent"
+    hover: { background: "{neutral.200}" }
+  button_destructive:
+    source: "derived"
+    background: "{coral.500}"
+    color: "#FFFFFF"
+    padding: "11px 20px"
+    radius: "{radii.pill}"
+    border: "1.5px solid {neutral.900}"
+    shadow: "0 3px 0 {neutral.900}"
+  keycap_chip:
+    source: "observed"
+    background: "#FFFFFF"
+    color: "{neutral.900}"
+    border: "1.5px solid {neutral.900}"
+    bottom_ledge: "2.5px solid {neutral.900}"
+    radius: "{radii.control}"
+    font_family: "IBM Plex Mono"
+    padding: "4px 9px"
+  card_standard:
+    source: "observed"
+    background: "{neutral.100}"
+    border: "1.5px solid {neutral.300}"
+    radius: "{radii.featured}"
+    padding: "24px"
+  card_featured:
+    source: "observed"
+    background: "#FFFFFF"
+    border: "1.5px solid {neutral.900}"
+    radius: "{radii.container}"
+    padding: "28px"
+  input_field:
+    source: "derived"
+    height: "44px"
+    background: "#FFFFFF"
+    border: "1.5px solid {neutral.300}"
+    border_focus: "1.5px solid {brand.500}"
+    radius: "{radii.component}"
+    padding: "10px 14px"
+  pill_switcher:
+    source: "observed"
+    track_bg: "{neutral.200}"
+    capsule_bg: "{neutral.900}"
+    capsule_text: "{neutral.50}"
+    radius: "{radii.pill}"
+    height: "40px"
+  hud_pill:
+    source: "observed"
+    background: "{neutral.50}"
+    surface_inset: "{neutral.100}"
+    border: "1.5px solid {neutral.900}"
+    text: "{neutral.900}"
+    accent_wave: "{brand.500}"
+    ripcord_accent: "{coral.500}"
+    radius: "{radii.pill}"
+
+app_screen:
+  archetype: "dashboard"
+  frame: "browser"
+  frame_params:
+    url: "localhost:8780/?variant=a"
+    title: "Seabed — Canopy Flight Deck (R0 vs R7)"
+  content_seed: "Split-screen R0 legacy agent vs R7 4-loop concurrent Seabed agent telemetry race with S1-S6 scene buttons and real glass-to-action metrics"
+  required_tokens_checklist:
+    - "background, surface1, surface2, surface3, border, border_visible"
+    - "text1, text2, text3, text4"
+    - "accent, accent_subtle, success, warning, error"
+    - "display, heading, subheading, body, body_sm, caption, label"
+    - "spacing 2xs..4xl and radii none..pill"

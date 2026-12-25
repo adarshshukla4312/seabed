@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 256" width="720" height="256" role="img" aria-labelledby="seabed-logo-b-lockup-title">
+  <title id="seabed-logo-b-lockup-title">Seabed Altimeter Slipstream Wing Lockup (Version B)</title>
+  <g id="symbol" transform="translate(24, 28) scale(0.78125)">
+    <path fill="#818CF8" fill-rule="evenodd" d="M 128 236 A 108 108 0 1 1 236 128 L 210 128 A 82 82 0 1 0 128 210 Z M 123 19 H 133 V 34 H 123 Z M 19 123 H 34 V 133 H 19 Z"/>
+    <path fill="#22D3EE" d="M 218 218 L 82 170 L 124 124 L 170 82 Z"/>
+    <path fill="#22D3EE" d="M 110 110 L 66 96 L 86 86 L 96 66 Z"/>
+  </g>
+  <g id="wordmark" fill="#F8FAFC" fill-rule="evenodd">
+    <!-- S -->
+    <path d="M 264 84 H 308 V 98 H 266 V 121 H 298 L 310 133 V 160 L 298 172 H 252 V 158 H 296 V 135 H 264 L 252 123 V 96 Z"/>
+    <!-- E -->
+    <path d="M 326 84 H 378 V 98 H 340 V 121 H 372 V 135 H 340 V 158 H 378 V 172 H 326 Z"/>
+    <!-- A -->
+    <path d="M 413 84 H 433 L 457 172 H 441 L 435 149 H 411 L 405 172 H 389 Z M 415 135 H 431 L 423 103 Z"/>
+    <!-- B -->
+    <path d="M 471 84 H 515 L 527 96 V 118 L 518 127 L 527 136 V 160 L 515 172 H 471 Z M 485 98 V 121 H 509 L 513 117 V 102 L 509 98 Z M 485 135 V 158 H 509 L 513 154 V 139 L 509 135 Z"/>
+    <!-- E -->
+    <path d="M 543 84 H 595 V 98 H 557 V 121 H 589 V 135 H 557 V 158 H 595 V 172 H 543 Z"/>
+    <!-- D -->
+    <path d="M 611 84 H 657 L 669 96 V 160 L 657 172 H 611 Z M 625 98 V 158 H 651 L 655 154 V 102 L 651 98 Z"/>
+  </g>
+</svg>

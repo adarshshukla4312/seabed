@@ -1,12 +1,12 @@
 PYTHON := .venv/bin/python
 PYTEST := $(PYTHON) -m pytest
 
-.PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo version-status version-log version-bump
+.PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo ab-studio record-ab-gifs version-status version-log version-bump
 
 setup:
 	uv venv .venv --python 3.12
 	uv pip install --python .venv/bin/python -e ".[dev]"
-	uv pip install --python .venv/bin/python moonshine-voice || uv pip install --python .venv/bin/python faster-whisper
+	uv pip install --python .venv/bin/python faster-whisper
 
 audio:
 	$(PYTHON) -m benchmark.generate_audio
@@ -33,6 +33,12 @@ dashboard:
 
 record-demo:
 	$(PYTHON) -m demo.record_demo
+
+ab-studio:
+	$(PYTHON) -m demo.ab_studio
+
+record-ab-gifs:
+	$(PYTHON) -m demo.record_ab_gifs
 
 version-status:
 	$(PYTHON) -m src.versioning status

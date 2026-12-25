@@ -1,4 +1,4 @@
-﻿"""Native Windows Seabed Floating Control Pill & Click-Through Graphics Overlay.
+"""Native Windows Seabed Floating Control Pill & Click-Through Graphics Overlay.
 
 Two coordinated Win32 windows on the main Tkinter thread (fed by a lock-free command queue):
   1. Top-center draggable glassmorphic pill:
@@ -35,8 +35,125 @@ STATE_COLORS: dict[str, str] = {
     "THINKING": "#818CF8",   # indigo
     "ACTING": "#34D399",     # emerald
     "ABORTED": "#F43F5E",    # rose
-    "MUTED": "#475569",      # slate
+    "MUTED": "#94A3B8",      # slate (high contrast on #0A0F1C)
     "ERROR": "#F97316",      # amber-orange
+}
+
+STATE_COLORS_A: dict[str, str] = {
+    "LISTENING": "#0369A1",  # deep sky blue (>=4.5:1 on #FFFCEA)
+    "HEARING": "#1D4ED8",    # cobalt blue (>=4.5:1 on #FFFCEA)
+    "THINKING": "#4338CA",   # deep indigo (>=4.5:1 on #FFFCEA)
+    "ACTING": "#047857",     # canopy emerald (>=4.5:1 on #FFFCEA)
+    "ABORTED": "#C82814",    # deep signal coral (>=4.5:1 on #FFFCEA)
+    "MUTED": "#475569",      # slate ink (>=4.5:1 on #FFFCEA)
+    "ERROR": "#B42318",      # crimson (>=4.5:1 on #FFFCEA)
+}
+
+_THEME_PALETTES: dict[str, dict[str, str]] = {
+    "b": {
+        "pill_bg": "#070B14",
+        "surface1": "#0E1525",
+        "surface2": "#162036",
+        "pill_outline": "#1F2D4A",
+        "text_primary": "#F8FAFC",
+        "text_secondary": "#94A3B8",
+        "divider": "#1F2D4A",
+        "wave_muted": "#475569",
+        "wave_alt": "#818CF8",
+        "wave_peak": "#A5F3FC",
+        "btn_bg": "#162036",
+        "btn_hover": "#1E2D4A",
+        "btn_outline": "#1F2D4A",
+        "btn_bevel": "#22D3EE",
+        "btn_fg": "#F8FAFC",
+        "btn_icon_fg": "#CBD5E1",
+        "mic_muted_bg": "#4C0519",
+        "mic_muted_outline": "#F43F5E",
+        "mic_muted_fg": "#FDA4AF",
+        "stop_bg": "#BE123C",
+        "stop_hover": "#E11D48",
+        "stop_outline": "#F43F5E",
+        "stop_fg": "#FFFFFF",
+        "entry_bg": "#0E1525",
+        "entry_fg": "#F8FAFC",
+        "entry_insert": "#22D3EE",
+        "entry_hl_bg": "#1F2D4A",
+        "entry_hl_col": "#22D3EE",
+        "ov_bg": "#0E1525",
+        "ov_fg": "#F8FAFC",
+        "ov_border": "#1F2D4A",
+        "ov_bracket": "#22D3EE",
+        "ov_cursor_fill": "#22D3EE",
+        "ov_cursor_outline": "#F8FAFC",
+        "ov_ripple_inner": "#A5F3FC",
+        "resp_ask": "#FBBF24",
+        "resp_stop": "#F43F5E",
+        "resp_say": "#22D3EE",
+        "resp_act": "#34D399",
+        "dlg_bg": "#070B14",
+        "dlg_fg": "#F8FAFC",
+        "dlg_sub": "#94A3B8",
+        "dlg_lbl": "#CBD5E1",
+        "dlg_ent_bg": "#0E1525",
+        "dlg_ent_fg": "#F8FAFC",
+        "dlg_save_bg": "#22D3EE",
+        "dlg_save_fg": "#070B14",
+        "dlg_cancel_bg": "#162036",
+        "dlg_cancel_fg": "#CBD5E1",
+    },
+    "a": {
+        "pill_bg": "#FFFCEA",
+        "pill_outline": "#111827",
+        "text_primary": "#111827",
+        "text_secondary": "#334155",
+        "divider": "#DFD7BA",
+        "wave_muted": "#64748B",
+        "btn_bg": "#F7F3E3",
+        "btn_outline": "#111827",
+        "btn_fg": "#111827",
+        "btn_icon_fg": "#111827",
+        "mic_muted_bg": "#FFE0D6",
+        "mic_muted_outline": "#C82814",
+        "mic_muted_fg": "#111827",
+        "stop_bg": "#C82814",
+        "stop_hover": "#A61E0E",
+        "stop_outline": "#111827",
+        "stop_fg": "#FFFFFF",
+        "entry_bg": "#FFFFFF",
+        "entry_fg": "#111827",
+        "entry_insert": "#1D4ED8",
+        "entry_hl_bg": "#DFD7BA",
+        "entry_hl_col": "#1D4ED8",
+        "ov_bg": "#FFFCEA",
+        "ov_fg": "#111827",
+        "ov_bracket": "#111827",
+        "ov_cursor_fill": "#1D4ED8",
+        "ov_cursor_outline": "#111827",
+        "ov_ripple_inner": "#1D4ED8",
+        "resp_ask": "#92400E",
+        "resp_stop": "#C82814",
+        "resp_say": "#1D4ED8",
+        "dlg_bg": "#FFFCEA",
+        "dlg_fg": "#111827",
+        "dlg_sub": "#334155",
+        "dlg_lbl": "#111827",
+        "dlg_ent_bg": "#F7F3E3",
+        "dlg_ent_fg": "#111827",
+        "dlg_save_bg": "#1D4ED8",
+        "dlg_save_fg": "#FFFFFF",
+        "dlg_cancel_bg": "#F7F3E3",
+        "dlg_cancel_fg": "#111827",
+    },
+}
+
+_STATE_TAG_BG_B: dict[str, str] = {
+    "LISTENING": "#083344",
+    "HEARING": "#0C2A4A",
+    "THINKING": "#1E1B4B",
+    "ACTING": "#064E3B",
+    "ABORTED": "#4C0519",
+    "MUTED": "#162036",
+    "ERROR": "#431407",
 }
 
 ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
@@ -130,8 +247,9 @@ class SeabedHUD:
         on_stop: Callable[[], None] | None = None,
         on_close: Callable[[], None] | None = None,
         on_settings_saved: Callable[[dict[str, str]], None] | None = None,
-        initial_badge: str = "READY • Online STT (en-IN) + Isoquant",
+        initial_badge: str = "READY • Gemini Live + Groq",
         initial_settings: dict[str, str] | None = None,
+        variant: str = "b",
     ) -> None:
         self.on_submit_text = on_submit_text
         self.on_toggle_mute = on_toggle_mute
@@ -140,6 +258,8 @@ class SeabedHUD:
         self.on_settings_saved = on_settings_saved
         self._initial_badge = initial_badge
         self._settings = dict(initial_settings or {})
+        self.variant = "a" if str(variant).lower() == "a" else "b"
+        self._palette = _THEME_PALETTES[self.variant]
 
         self._q: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=512)
         self._closed = False
@@ -149,6 +269,8 @@ class SeabedHUD:
         self._badge = initial_badge
         self._target_bars = [0.14] * 18
         self._bars = [0.14] * 18
+        self._bar_peaks = [0.18] * 18
+        self._hover_btn: str = ""
         self._esc_was_down = False
         self._prev_fg_hwnd = 0
 
@@ -260,8 +382,8 @@ class SeabedHUD:
         self.scale = max(1.0, min(1.85, self.screen_w / 1920.0))
         s = self.scale
 
-        self.pill_w = int(round(780 * s))
-        self.pill_h = int(round(76 * s))
+        self.pill_w = int(round((820 if self.variant == "b" else 780) * s))
+        self.pill_h = int(round(78 * s))
         self.pill_x = (self.screen_w - self.pill_w) // 2
         # Anchor bottom-center above the taskbar so the pill never covers browser tabs,
         # address bars, toolbars, or window caption buttons (preventing accidental self-clicks!).
@@ -288,16 +410,17 @@ class SeabedHUD:
         self.pill_canvas.pack(fill="both", expand=True)
 
         # Inline text input (hidden until user clicks transcript area)
+        pal = self._palette
         self.entry = tk.Entry(
             self.root,
-            bg="#0F172A",
-            fg="#F8FAFC",
-            insertbackground="#22D3EE",
+            bg=pal["entry_bg"],
+            fg=pal["entry_fg"],
+            insertbackground=pal["entry_insert"],
             relief="flat",
             font=_px_font("Segoe UI", 16 * s),
             highlightthickness=1,
-            highlightbackground="#334155",
-            highlightcolor="#22D3EE",
+            highlightbackground=pal["entry_hl_bg"],
+            highlightcolor=pal["entry_hl_col"],
         )
         self.entry.bind("<Return>", self._on_entry_submit)
         self.entry.bind("<Escape>", lambda _e: self._hide_entry())
@@ -306,6 +429,8 @@ class SeabedHUD:
         # Mouse interactions on pill canvas
         self.pill_canvas.bind("<ButtonPress-1>", self._on_pill_down)
         self.pill_canvas.bind("<B1-Motion>", self._on_pill_drag)
+        self.pill_canvas.bind("<Motion>", self._on_pill_motion)
+        self.pill_canvas.bind("<Leave>", self._on_pill_leave)
 
         # 2. Full-screen transparent click-through overlay
         self.overlay = tk.Toplevel(self.root)
@@ -391,6 +516,19 @@ class SeabedHUD:
             return
         self._drag_off = (event.x, event.y)
 
+    def _on_pill_motion(self, event: tk.Event) -> None:  # type: ignore[type-arg]
+        btns = self._btn_rects()
+        x, y = float(event.x), float(event.y)
+        hit = ""
+        for k in ("close", "stop", "mic", "settings", "text"):
+            if self._inside(x, y, btns[k]):
+                hit = k
+                break
+        self._hover_btn = hit
+
+    def _on_pill_leave(self, _event: tk.Event) -> None:  # type: ignore[type-arg]
+        self._hover_btn = ""
+
     def _on_pill_drag(self, event: tk.Event) -> None:  # type: ignore[type-arg]
         if self.root is None:
             return
@@ -454,18 +592,19 @@ class SeabedHUD:
     def _trigger_stop(self) -> None:
         self._state = "ABORTED"
         self._badge = "STOPPED • Cancelled"
-        self.show_toast("Stopped", tier="ABORT", duration_s=1.1, color="#F43F5E")
+        self.show_toast("Stopped", tier="ABORT", duration_s=1.1, color=self._palette["resp_stop"])
         if self.on_stop is not None:
             self.on_stop()
 
     def _open_settings_dialog(self) -> None:
         if self.root is None or (self._settings_win is not None and self._settings_win.winfo_exists()):
             return
+        pal = self._palette
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.title("Seabed — Settings")
         win.attributes("-topmost", True)
-        win.configure(bg="#0F172A")
+        win.configure(bg=pal["dlg_bg"])
         s = self.scale
         ww, wh = int(500 * s), int(380 * s)
         win.geometry(f"{ww}x{wh}+{(self.screen_w - ww)//2}+{int(116 * s)}")
@@ -473,12 +612,12 @@ class SeabedHUD:
         font_lbl = _px_font("Segoe UI", 14 * s)
         font_ent = _px_font("Consolas", 14 * s)
 
-        tk.Label(win, text="Seabed Settings", bg="#0F172A", fg="#F8FAFC", font=_px_font("Segoe UI", 20 * s, "bold")).pack(anchor="w", padx=pad, pady=(pad, int(4 * s)))
-        tk.Label(win, text="Keys are saved locally to gitignored .env only.", bg="#0F172A", fg="#94A3B8", font=_px_font("Segoe UI", 12 * s)).pack(anchor="w", padx=pad, pady=(0, int(12 * s)))
+        tk.Label(win, text="Seabed Settings", bg=pal["dlg_bg"], fg=pal["dlg_fg"], font=_px_font("Segoe UI", 20 * s, "bold")).pack(anchor="w", padx=pad, pady=(pad, int(4 * s)))
+        tk.Label(win, text="Keys are saved locally to gitignored .env only.", bg=pal["dlg_bg"], fg=pal["dlg_sub"], font=_px_font("Segoe UI", 12 * s)).pack(anchor="w", padx=pad, pady=(0, int(12 * s)))
 
         def _row(label: str, init_val: str, secret: bool = False) -> tk.Entry:
-            tk.Label(win, text=label, bg="#0F172A", fg="#CBD5E1", font=font_lbl).pack(anchor="w", padx=pad)
-            e = tk.Entry(win, bg="#1E293B", fg="#F8FAFC", insertbackground="#22D3EE", relief="flat", font=font_ent, show="*" if secret else "")
+            tk.Label(win, text=label, bg=pal["dlg_bg"], fg=pal["dlg_lbl"], font=font_lbl).pack(anchor="w", padx=pad)
+            e = tk.Entry(win, bg=pal["dlg_ent_bg"], fg=pal["dlg_ent_fg"], insertbackground=pal["entry_insert"], relief="flat", font=font_ent, show="*" if secret else "")
             e.insert(0, init_val)
             e.pack(fill="x", padx=pad, pady=(3, int(10 * s)), ipady=int(5 * s))
             return e
@@ -499,10 +638,10 @@ class SeabedHUD:
                 self.on_settings_saved(saved)
             win.destroy()
 
-        btn_frame = tk.Frame(win, bg="#0F172A")
+        btn_frame = tk.Frame(win, bg=pal["dlg_bg"])
         btn_frame.pack(fill="x", padx=pad, pady=pad)
-        tk.Button(btn_frame, text="Save & Apply", command=_save, bg="#0284C7", fg="#FFFFFF", relief="flat", font=font_lbl, padx=14, pady=6).pack(side="right")
-        tk.Button(btn_frame, text="Cancel", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", font=font_lbl, padx=12, pady=6).pack(side="right", padx=(0, 8))
+        tk.Button(btn_frame, text="Save & Apply", command=_save, bg=pal["dlg_save_bg"], fg=pal["dlg_save_fg"], relief="flat", font=font_lbl, padx=14, pady=6).pack(side="right")
+        tk.Button(btn_frame, text="Cancel", command=win.destroy, bg=pal["dlg_cancel_bg"], fg=pal["dlg_cancel_fg"], relief="flat", font=font_lbl, padx=12, pady=6).pack(side="right", padx=(0, 8))
 
     def _do_close(self) -> None:
         if self._closed:
@@ -595,11 +734,50 @@ class SeabedHUD:
                 idle_h = 0.12 + 0.07 * math.sin(t * 3.0 + i * 0.55)
                 if self._bars[i] < idle_h:
                     self._bars[i] = idle_h
+            if self._bars[i] >= self._bar_peaks[i]:
+                self._bar_peaks[i] = self._bars[i]
+            else:
+                self._bar_peaks[i] = max(self._bars[i], self._bar_peaks[i] - 0.015)
             self._target_bars[i] *= 0.94
 
         self._draw_pill()
         self._draw_overlay()
         self.root.after(16, self._tick)
+
+    def _draw_logo_b(self, c: tk.Canvas, cx: float, cy: float, r: float, accent: str) -> None:
+        """Render the Version B 'Altimeter Slipstream Wing' vector mark (seabed-logo-b-symbol.svg)."""
+        s = self.scale
+        bezel_col = "#818CF8" if self._state not in ("ABORTED", "ERROR", "MUTED") else accent
+        wing_col = accent if self._state != "MUTED" else "#64748B"
+
+        # Subtle animated telemetry ring sweep around bezel when actively hearing/thinking/acting
+        if self._state in ("HEARING", "THINKING", "ACTING"):
+            sweep_start = (time.monotonic() * 140.0) % 360.0
+            c.create_arc(
+                cx - r * 1.18, cy - r * 1.18, cx + r * 1.18, cy + r * 1.18,
+                start=sweep_start, extent=75, style=tk.ARC,
+                outline=wing_col, width=max(1, int(1.8 * s)),
+            )
+
+        # 270-degree swept Altimeter Bezel Ring (open lower-right quadrant for delta wing)
+        bw = max(2, int(round(3.4 * s)))
+        c.create_arc(
+            cx - r, cy - r, cx + r, cy + r,
+            start=0, extent=270, style=tk.ARC,
+            outline=bezel_col, width=bw,
+        )
+        # Cardinal 12-o'clock and 9-o'clock altimeter bezel notches
+        c.create_line(cx, cy - r - 2.5 * s, cx, cy - r + 2.5 * s, fill=bezel_col, width=max(1, int(2.0 * s)))
+        c.create_line(cx - r - 2.5 * s, cy, cx - r + 2.5 * s, cy, fill=bezel_col, width=max(1, int(2.0 * s)))
+
+        # 45-degree Delta Slipstream Wing + trailing aerodynamic fin (exact SVG proportions)
+        def _pt(nx: float, ny: float) -> tuple[float, float]:
+            return (cx + (nx - 128.0) / 108.0 * r, cy + (ny - 128.0) / 108.0 * r)
+
+        wing_main = [_pt(218, 218), _pt(82, 170), _pt(124, 124), _pt(170, 82)]
+        wing_tail = [_pt(110, 110), _pt(66, 96), _pt(86, 86), _pt(96, 66)]
+        c.create_polygon([v for p in wing_main for v in p], fill=wing_col, outline="")
+        c.create_polygon([v for p in wing_tail for v in p], fill=wing_col, outline="")
 
     def _draw_pill(self) -> None:
         c = self.pill_canvas
@@ -608,13 +786,18 @@ class SeabedHUD:
         c.delete("all")
         s = self.scale
         w, h = self.pill_w, self.pill_h
-        accent = STATE_COLORS.get(self._state, "#22D3EE")
+        pal = self._palette
+        state_map = STATE_COLORS_A if self.variant == "a" else STATE_COLORS
+        accent = state_map.get(self._state, pal["entry_insert"])
 
-        # Outer glowing aura + main obsidian rounded pill
+        if self.variant == "b":
+            self._draw_pill_b(c, s, w, h, pal, accent)
+            return
+
+        # Variant A ("Canopy Daylight") pill rendering
         _round_rect(c, 2 * s, 2 * s, w - 2 * s, h - 2 * s, 36 * s, fill=accent, outline="")
-        _round_rect(c, 4.5 * s, 4.5 * s, w - 4.5 * s, h - 4.5 * s, 34 * s, fill="#0A0F1C", outline="#1E293B", width=1)
+        _round_rect(c, 4.5 * s, 4.5 * s, w - 4.5 * s, h - 4.5 * s, 34 * s, fill=pal["pill_bg"], outline=pal["pill_outline"], width=1)
 
-        # Left pulse orb
         orb_cx, orb_cy = 34 * s, h / 2.0
         pulse = 1.0 + 0.12 * math.sin(time.monotonic() * (7.0 if self._state in ("HEARING", "THINKING") else 2.5))
         c.create_oval(
@@ -624,7 +807,6 @@ class SeabedHUD:
         )
         c.create_oval(orb_cx - 8 * s, orb_cy - 8 * s, orb_cx + 8 * s, orb_cy + 8 * s, fill=accent, outline="")
 
-        # 18-bar live voice waveform
         wx0 = 64 * s
         bar_step = 6.2 * s
         bar_w = max(2.5, 3.6 * s)
@@ -632,10 +814,9 @@ class SeabedHUD:
         for i, amp in enumerate(self._bars):
             bh = max(5 * s, min(max_bh, amp * max_bh))
             bx = wx0 + i * bar_step
-            color = "#475569" if self._muted else accent
+            color = pal["wave_muted"] if self._muted else accent
             c.create_line(bx, orb_cy - bh / 2.0, bx, orb_cy + bh / 2.0, fill=color, width=bar_w, capstyle=tk.ROUND)
 
-        # Center transcript & status badge (strict pixel width bounds!)
         btns = self._btn_rects()
         tx_x = 188 * s
         max_tx_chars = 34
@@ -644,44 +825,153 @@ class SeabedHUD:
         disp_bg = self._badge if len(self._badge) <= max_bg_chars else self._badge[: max_bg_chars - 1] + "…"
         if not self._editing_text:
             c.create_text(
-                tx_x,
-                h * 0.35,
-                text=disp_tx,
-                anchor="w",
-                fill="#F8FAFC" if self._state != "MUTED" else "#94A3B8",
+                tx_x, h * 0.35, text=disp_tx, anchor="w",
+                fill=pal["text_primary"] if self._state != "MUTED" else pal["text_secondary"],
                 font=_px_font("Segoe UI", 17.5 * s, "bold"),
             )
+        badge_col = "#047857" if self._state == "ACTING" else (accent if self._state in ("ABORTED", "ERROR") else pal["text_secondary"])
+        c.create_text(tx_x, h * 0.69, text=disp_bg, anchor="w", fill=badge_col, font=_px_font("Segoe UI", 13.0 * s))
+
+        c.create_line(btns["mic"][0] - 10 * s, 18 * s, btns["mic"][0] - 10 * s, h - 18 * s, fill=pal["divider"], width=max(1, int(s)))
+
+        mr = btns["mic"]
+        _round_rect(c, mr[0], mr[1], mr[2], mr[3], 12 * s, fill=pal["btn_bg"] if not self._muted else pal["mic_muted_bg"], outline=pal["btn_outline"] if not self._muted else pal["mic_muted_outline"])
+        c.create_text((mr[0] + mr[2]) / 2, (mr[1] + mr[3]) / 2, text="OFF" if self._muted else "MIC", fill=pal["btn_fg"] if not self._muted else pal["mic_muted_fg"], font=_px_font("Segoe UI", 12.5 * s, "bold"))
+
+        cr = btns["settings"]
+        _round_rect(c, cr[0], cr[1], cr[2], cr[3], 10 * s, fill=pal["btn_bg"], outline=pal["btn_outline"])
+        c.create_text((cr[0] + cr[2]) / 2, (cr[1] + cr[3]) / 2 - 0.5 * s, text="⚙", fill=pal["btn_icon_fg"], font=_px_font("Segoe UI Symbol", 16 * s))
+
+        sr = btns["stop"]
+        _round_rect(c, sr[0], sr[1], sr[2], sr[3], 12 * s, fill=pal["stop_bg"], outline=pal["stop_outline"])
+        c.create_text((sr[0] + sr[2]) / 2, (sr[1] + sr[3]) / 2, text="STOP", fill=pal["stop_fg"], font=_px_font("Segoe UI", 12.5 * s, "bold"))
+
+        xr = btns["close"]
+        _round_rect(c, xr[0], xr[1], xr[2], xr[3], 10 * s, fill=pal["btn_bg"], outline=pal["btn_outline"])
+        c.create_text((xr[0] + xr[2]) / 2, (xr[1] + xr[3]) / 2 - 1 * s, text="×", fill=pal["btn_icon_fg"], font=_px_font("Segoe UI", 19 * s, "bold"))
+
+    def _draw_pill_b(
+        self,
+        c: tk.Canvas,
+        s: float,
+        w: int,
+        h: int,
+        pal: dict[str, str],
+        accent: str,
+    ) -> None:
+        """Version B ('Stratosphere Freefall') night-jump avionics instrument cluster HUD."""
+        # 1. Aerodynamic chamfered obsidian chassis (14px container radius, 1px hairline bezel)
+        _round_rect(c, 1.5 * s, 1.5 * s, w - 1.5 * s, h - 1.5 * s, 14 * s, fill=pal["pill_bg"], outline=pal["pill_outline"], width=max(1, int(1.5 * s)))
+        # Top telemetry accent rail (2px ionized state line) + subtle corner reticle ticks
+        c.create_line(18 * s, 2.5 * s, w - 18 * s, 2.5 * s, fill=accent, width=max(2, int(2.2 * s)))
+        tick_len = 8 * s
+        c.create_line(2 * s, 14 * s, 2 * s, 14 * s + tick_len, fill=accent, width=max(1, int(1.5 * s)))
+        c.create_line(w - 2 * s, 14 * s, w - 2 * s, 14 * s + tick_len, fill=accent, width=max(1, int(1.5 * s)))
+
+        # 2. Left Altimeter Slipstream Wing vector emblem
+        cy = h / 2.0
+        self._draw_logo_b(c, 36 * s, cy, 17.5 * s, accent)
+
+        # 3. Recessed FFT Instrument Bay (18 crisp 2px bars in Cyan/Indigo + peak-hold ticks)
+        bay_x1, bay_y1, bay_x2, bay_y2 = 64 * s, 12 * s, 182 * s, h - 12 * s
+        _round_rect(c, bay_x1, bay_y1, bay_x2, bay_y2, 8 * s, fill=pal["surface1"], outline=pal["pill_outline"], width=1)
+        # Hairline center horizon line inside waveform bay
+        c.create_line(bay_x1 + 5 * s, cy, bay_x2 - 5 * s, cy, fill="#162036", width=1)
+        wx0 = bay_x1 + 9 * s
+        bar_step = 5.9 * s
+        bar_w = max(2, int(round(2.3 * s)))
+        max_bh = 38 * s
+        wave_alt = pal.get("wave_alt", "#818CF8")
+        wave_peak = pal.get("wave_peak", "#A5F3FC")
+        for i, amp in enumerate(self._bars):
+            bh = max(4 * s, min(max_bh, amp * max_bh))
+            bx = wx0 + i * bar_step
+            if self._muted:
+                col = pal["wave_muted"]
+            elif self._state in ("ACTING", "ABORTED", "ERROR"):
+                col = accent
+            else:
+                col = accent if (i % 3 != 2) else wave_alt
+            c.create_line(bx, cy - bh / 2.0, bx, cy + bh / 2.0, fill=col, width=bar_w)
+            # Peak-hold tick cap
+            if not self._muted:
+                pk_h = max(bh, min(max_bh, self._bar_peaks[i] * max_bh))
+                py_top = cy - pk_h / 2.0 - 2.0 * s
+                c.create_line(bx - 1.2 * s, py_top, bx + 1.2 * s, py_top, fill=wave_peak, width=max(1, int(1.6 * s)))
+
+        # 4. Center Telemetry Bay: Primary Transcript + Micro-Tag State Badge + Mono Readout
+        btns = self._btn_rects()
+        tx_x1 = 192 * s
+        tx_x2 = btns["mic"][0] - 14 * s
+        hover_tx = self._hover_btn == "text"
+        _round_rect(
+            c, tx_x1 - 6 * s, 10 * s, tx_x2, h - 10 * s, 8 * s,
+            fill=pal["surface1"],
+            outline=accent if (self._editing_text or hover_tx) else pal["pill_outline"],
+            width=1,
+        )
+        max_tx_chars = 36
+        disp_tx = self._transcript if len(self._transcript) <= max_tx_chars else "…" + self._transcript[-(max_tx_chars - 1):]
+        if not self._editing_text:
+            c.create_text(
+                tx_x1 + 4 * s,
+                h * 0.34,
+                text=disp_tx,
+                anchor="w",
+                fill=pal["text_primary"] if self._state != "MUTED" else pal["text_secondary"],
+                font=_px_font("Segoe UI", 16.5 * s, "bold"),
+            )
+
+        # Monospace 4px-radius state micro-tag + telemetry badge
+        st_lbl = self._state[:9]
+        tag_w = max(56 * s, len(st_lbl) * 6.8 * s + 14 * s)
+        tag_x1 = tx_x1 + 4 * s
+        tag_y1 = h * 0.56
+        tag_y2 = h * 0.80
+        tag_bg = _STATE_TAG_BG_B.get(self._state, pal["surface2"])
+        _round_rect(c, tag_x1, tag_y1, tag_x1 + tag_w, tag_y2, 4 * s, fill=tag_bg, outline=accent, width=1)
         c.create_text(
-            tx_x,
-            h * 0.69,
+            tag_x1 + tag_w / 2.0,
+            (tag_y1 + tag_y2) / 2.0,
+            text=st_lbl,
+            fill=accent,
+            font=_px_font("Consolas", 10.2 * s, "bold"),
+        )
+        max_bg_chars = 34
+        disp_bg = self._badge if len(self._badge) <= max_bg_chars else self._badge[: max_bg_chars - 1] + "…"
+        c.create_text(
+            tag_x1 + tag_w + 8 * s,
+            (tag_y1 + tag_y2) / 2.0,
             text=disp_bg,
             anchor="w",
-            fill=accent if self._state in ("ACTING", "ABORTED", "ERROR") else "#94A3B8",
-            font=_px_font("Segoe UI", 13.0 * s),
+            fill=pal["text_secondary"],
+            font=_px_font("Consolas", 11.5 * s),
         )
 
-        # Vertical divider before right controls
-        c.create_line(btns["mic"][0] - 10 * s, 18 * s, btns["mic"][0] - 10 * s, h - 18 * s, fill="#1E293B", width=max(1, int(s)))
+        # 5. Right Avionics Keycap Controls (6px radius + 1px bottom bevel ledge)
+        def _keycap(r: tuple[float, float, float, float], key_name: str, bg: str, rim: str, bevel: str, fg: str, label: str, font_px: float, fam: str = "Consolas", wt: str = "bold", dy: float = 0.0) -> None:
+            is_hov = self._hover_btn == key_name
+            fill_c = (pal.get("stop_hover", bg) if key_name == "stop" else pal.get("btn_hover", bg)) if is_hov else bg
+            rim_c = bevel if is_hov else rim
+            _round_rect(c, r[0], r[1], r[2], r[3], 6 * s, fill=fill_c, outline=rim_c, width=1)
+            # Signature 1px Stratosphere keycap bottom bevel
+            c.create_line(r[0] + 5 * s, r[3] - 1 * s, r[2] - 5 * s, r[3] - 1 * s, fill=bevel, width=max(1, int(1.5 * s)))
+            c.create_text((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0 + dy * s, text=label, fill=fg, font=_px_font(fam, font_px * s, wt))
 
-        # Mic toggle
         mr = btns["mic"]
-        _round_rect(c, mr[0], mr[1], mr[2], mr[3], 12 * s, fill="#1E293B" if not self._muted else "#3F1D2E", outline="#334155" if not self._muted else "#F43F5E")
-        c.create_text((mr[0] + mr[2]) / 2, (mr[1] + mr[3]) / 2, text="OFF" if self._muted else "MIC", fill="#F8FAFC" if not self._muted else "#FDA4AF", font=_px_font("Segoe UI", 12.5 * s, "bold"))
+        if self._muted:
+            _keycap(mr, "mic", pal["mic_muted_bg"], pal["mic_muted_outline"], "#F43F5E", pal["mic_muted_fg"], "OFF", 11.5)
+        else:
+            _keycap(mr, "mic", pal["btn_bg"], pal["btn_outline"], pal["btn_bevel"], pal["btn_fg"], "MIC", 11.5)
 
-        # Settings gear
         cr = btns["settings"]
-        _round_rect(c, cr[0], cr[1], cr[2], cr[3], 10 * s, fill="#1E293B", outline="#334155")
-        c.create_text((cr[0] + cr[2]) / 2, (cr[1] + cr[3]) / 2 - 0.5 * s, text="⚙", fill="#CBD5E1", font=_px_font("Segoe UI Symbol", 16 * s))
+        _keycap(cr, "settings", pal["btn_bg"], pal["btn_outline"], "#818CF8", pal["btn_icon_fg"], "⚙", 15.0, fam="Segoe UI Symbol", wt="", dy=-0.5)
 
-        # Red STOP button
         sr = btns["stop"]
-        _round_rect(c, sr[0], sr[1], sr[2], sr[3], 12 * s, fill="#7F1D1D", outline="#EF4444")
-        c.create_text((sr[0] + sr[2]) / 2, (sr[1] + sr[3]) / 2, text="STOP", fill="#FEE2E2", font=_px_font("Segoe UI", 12.5 * s, "bold"))
+        _keycap(sr, "stop", pal["stop_bg"], pal["stop_outline"], "#FDA4AF", pal["stop_fg"], "STOP", 11.5)
 
-        # Close × button
         xr = btns["close"]
-        _round_rect(c, xr[0], xr[1], xr[2], xr[3], 10 * s, fill="#1E293B", outline="#334155")
-        c.create_text((xr[0] + xr[2]) / 2, (xr[1] + xr[3]) / 2 - 1 * s, text="×", fill="#CBD5E1", font=_px_font("Segoe UI", 19 * s, "bold"))
+        _keycap(xr, "close", pal["btn_bg"], pal["btn_outline"], "#64748B", pal["btn_icon_fg"], "×", 17.5, fam="Segoe UI", dy=-1.5)
 
     def _draw_overlay(self) -> None:
         c = self.ov_canvas
@@ -690,6 +980,7 @@ class SeabedHUD:
         c.delete("all")
         now = time.monotonic()
         s = self.scale
+        pal = self._palette
 
         # 1. Target highlight box with glowing corner brackets
         tb = self._target_box
@@ -705,14 +996,18 @@ class SeabedHUD:
                 blen = min(26 * s, max(12 * s, (r - l) * 0.25), max(12 * s, (b - t) * 0.25))
                 bw = max(3, int(4.5 * s))
                 for (cx1, cy1, dx, dy) in ((l, t, 1, 1), (r, t, -1, 1), (l, b, 1, -1), (r, b, -1, -1)):
-                    c.create_line(cx1, cy1, cx1 + dx * blen, cy1, fill="#FFFFFF", width=bw)
-                    c.create_line(cx1, cy1, cx1, cy1 + dy * blen, fill="#FFFFFF", width=bw)
+                    c.create_line(cx1, cy1, cx1 + dx * blen, cy1, fill=pal["ov_bracket"], width=bw)
+                    c.create_line(cx1, cy1, cx1, cy1 + dy * blen, fill=pal["ov_bracket"], width=bw)
                 if tb["label"]:
                     lbl = tb["label"][:34]
                     tw = max(110 * s, len(lbl) * 8.6 * s + 28 * s)
                     ly = max(12 * s, t - 34 * s)
-                    _round_rect(c, l, ly, l + tw, ly + 28 * s, 12 * s, fill="#0A0F1C", outline=col, width=2)
-                    c.create_text(l + 14 * s, ly + 14 * s, text=lbl, anchor="w", fill="#F8FAFC", font=_px_font("Segoe UI", 13.5 * s, "bold"))
+                    tag_r = 6 * s if self.variant == "b" else 12 * s
+                    _round_rect(c, l, ly, l + tw, ly + 28 * s, tag_r, fill=pal["ov_bg"], outline=col, width=max(1, int(1.8 * s)))
+                    c.create_text(
+                        l + 14 * s, ly + 14 * s, text=lbl, anchor="w", fill=pal["ov_fg"],
+                        font=_px_font("Consolas" if self.variant == "b" else "Segoe UI", 12.5 * s, "bold"),
+                    )
 
         # 2. Expanding click ripple rings
         alive_ripples: list[dict[str, Any]] = []
@@ -725,7 +1020,7 @@ class SeabedHUD:
             w = max(1, int((4.0 * (1.0 - prog)) * s))
             c.create_oval(rp["x"] - rad, rp["y"] - rad, rp["x"] + rad, rp["y"] + rad, outline=rp["color"], width=w)
             rad2 = max(4 * s, rad * 0.52)
-            c.create_oval(rp["x"] - rad2, rp["y"] - rad2, rp["x"] + rad2, rp["y"] + rad2, outline="#FFFFFF", width=max(1, w - 1))
+            c.create_oval(rp["x"] - rad2, rp["y"] - rad2, rp["x"] + rad2, rp["y"] + rad2, outline=pal["ov_ripple_inner"], width=max(1, w - 1))
         self._ripples = alive_ripples
 
         # 3. Animated AI Ghost Cursor + Trail
@@ -740,19 +1035,19 @@ class SeabedHUD:
             self._cursor_trail = [(tx, ty, tt) for (tx, ty, tt) in self._cursor_trail if now - tt < 0.25]
             for i, (tx, ty, _tt) in enumerate(self._cursor_trail):
                 rad = (2.5 + 0.5 * i) * s
-                c.create_oval(tx - rad, ty - rad, tx + rad, ty + rad, fill="#22D3EE", outline="")
+                c.create_oval(tx - rad, ty - rad, tx + rad, ty + rad, fill=pal["ov_cursor_fill"], outline="")
             pts = [
                 cx, cy,
                 cx + 4 * s, cy + 26 * s,
                 cx + 12 * s, cy + 18 * s,
                 cx + 23 * s, cy + 16 * s,
             ]
-            c.create_polygon(pts, fill="#22D3EE", outline="#FFFFFF", width=max(1, int(2 * s)))
+            c.create_polygon(pts, fill=pal["ov_cursor_fill"], outline=pal["ov_cursor_outline"], width=max(1, int(2 * s)))
             if self._cursor_label:
                 tag = self._cursor_label[:20]
                 bw = max(74 * s, len(tag) * 8.2 * s + 22 * s)
-                _round_rect(c, cx + 20 * s, cy + 22 * s, cx + 20 * s + bw, cy + 48 * s, 11 * s, fill="#0A0F1C", outline="#22D3EE", width=2)
-                c.create_text(cx + 20 * s + bw / 2.0, cy + 35 * s, text=tag, fill="#F8FAFC", font=_px_font("Segoe UI", 13.0 * s, "bold"))
+                _round_rect(c, cx + 20 * s, cy + 22 * s, cx + 20 * s + bw, cy + 48 * s, 11 * s, fill=pal["ov_bg"], outline=pal["ov_cursor_fill"], width=2)
+                c.create_text(cx + 20 * s + bw / 2.0, cy + 35 * s, text=tag, fill=pal["ov_fg"], font=_px_font("Segoe UI", 13.0 * s, "bold"))
 
         # 4. Response / Question Card right below the floating pill
         resp = self._response
@@ -763,34 +1058,41 @@ class SeabedHUD:
                 import textwrap
 
                 r_kind = resp["kind"]
-                r_col = "#F59E0B" if r_kind == "ASK" else ("#F43F5E" if r_kind == "STOP" else "#22D3EE")
+                r_col = (
+                    pal["resp_ask"] if r_kind == "ASK"
+                    else (pal["resp_stop"] if r_kind in ("STOP", "QUIT")
+                    else (pal.get("resp_act", pal["resp_say"]) if r_kind == "ACT" else pal["resp_say"]))
+                )
                 wrapped = textwrap.wrap(resp["text"].strip(), width=62)[:3] or [resp["text"].strip()[:62]]
                 if len(resp["text"].strip()) > 186 and wrapped:
                     wrapped[-1] = wrapped[-1][:59].rstrip() + "…"
                 cw = min(self.screen_w - 80 * s, max(360 * s, self.pill_w * 0.92))
                 line_h = 22 * s
-                ch = 30 * s + len(wrapped) * line_h
+                ch = 34 * s + len(wrapped) * line_h
                 cx1 = max(20 * s, min(self.screen_w - cw - 20 * s, self.pill_x + (self.pill_w - cw) / 2.0))
                 if self.pill_y > self.screen_h * 0.5:
                     cy1 = max(20 * s, self.pill_y - ch - 14 * s)
                 else:
                     cy1 = self.pill_y + self.pill_h + 12 * s
-                _round_rect(c, cx1, cy1, cx1 + cw, cy1 + ch, 18 * s, fill="#0A0F1C", outline=r_col, width=2)
+                card_r = 10 * s if self.variant == "b" else 18 * s
+                _round_rect(c, cx1, cy1, cx1 + cw, cy1 + ch, card_r, fill=pal["ov_bg"], outline=pal.get("ov_border", r_col) if self.variant == "b" else r_col, width=max(1, int(1.6 * s)))
+                if self.variant == "b":
+                    c.create_line(cx1 + 3 * s, cy1 + 8 * s, cx1 + 3 * s, cy1 + ch - 8 * s, fill=r_col, width=max(3, int(3.5 * s)))
                 c.create_text(
                     cx1 + 18 * s,
-                    cy1 + 14 * s,
+                    cy1 + 15 * s,
                     text=r_kind,
                     anchor="w",
                     fill=r_col,
-                    font=_px_font("Segoe UI", 11.5 * s, "bold"),
+                    font=_px_font("Consolas" if self.variant == "b" else "Segoe UI", 11.5 * s, "bold"),
                 )
                 for li, ln_txt in enumerate(wrapped):
                     c.create_text(
                         cx1 + 18 * s,
-                        cy1 + 32 * s + li * line_h,
+                        cy1 + 36 * s + li * line_h,
                         text=ln_txt,
                         anchor="w",
-                        fill="#F8FAFC",
+                        fill=pal["ov_fg"],
                         font=_px_font("Segoe UI", 14.5 * s),
                     )
 
@@ -806,14 +1108,20 @@ class SeabedHUD:
                     meta_parts.append(f"{ts['lat_ms']:.0f} ms")
                 if ts["tier"]:
                     meta_parts.append(ts["tier"].upper())
-                full = f"⚡ {msg}" + (f"  •  {' • '.join(meta_parts)}" if meta_parts else "")
-                tw = min(self.screen_w - 80 * s, max(280 * s, len(full) * 9.0 * s + 52 * s))
-                th = 46 * s
+                full = f"{msg}" + (f"  •  {' • '.join(meta_parts)}" if meta_parts else "")
+                tw = min(self.screen_w - 80 * s, max(280 * s, len(full) * 8.6 * s + 52 * s))
+                th = 44 * s
                 tx1 = (self.screen_w - tw) / 2.0
                 if self.pill_y > self.screen_h * 0.5:
                     offset = (ch + 26 * s) if (resp is not None and now < resp["expires"]) else 14 * s
                     ty1 = max(20 * s, self.pill_y - th - offset)
                 else:
                     ty1 = self.screen_h - 118 * s
-                _round_rect(c, tx1, ty1, tx1 + tw, ty1 + th, 22 * s, fill="#0A0F1C", outline=ts["color"], width=2)
-                c.create_text(self.screen_w / 2.0, ty1 + th / 2.0, text=full, fill="#F8FAFC", font=_px_font("Segoe UI", 15.5 * s, "bold"))
+                toast_r = 10 * s if self.variant == "b" else 22 * s
+                _round_rect(c, tx1, ty1, tx1 + tw, ty1 + th, toast_r, fill=pal["pill_bg"] if self.variant == "b" else pal["ov_bg"], outline=ts["color"], width=max(1, int(1.6 * s)))
+                if self.variant == "b":
+                    c.create_line(tx1 + 3 * s, ty1 + 9 * s, tx1 + 3 * s, ty1 + th - 9 * s, fill=ts["color"], width=max(3, int(3.0 * s)))
+                c.create_text(
+                    self.screen_w / 2.0, ty1 + th / 2.0, text=full, fill=pal["ov_fg"],
+                    font=_px_font("Consolas" if self.variant == "b" else "Segoe UI", 14.0 * s, "bold"),
+                )

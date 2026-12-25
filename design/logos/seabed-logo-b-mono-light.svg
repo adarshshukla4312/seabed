@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="seabed-logo-b-mono-light-title">
+  <title id="seabed-logo-b-mono-light-title">Seabed Altimeter Slipstream Wing Logo — Monochrome Light (Version B)</title>
+  <g id="symbol" fill="#F8FAFC">
+    <path fill-rule="evenodd" d="M 128 234 A 106 106 0 1 1 234 128 L 211 128 A 83 83 0 1 0 128 211 Z M 122.5 21 H 133.5 V 35 H 122.5 Z M 21 122.5 H 35 V 133.5 H 21 Z"/>
+    <path d="M 216 216 L 84 169 L 125 125 L 169 84 Z"/>
+    <path d="M 110 110 L 68 96.5 L 86 86 L 96.5 68 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,338 @@
+name: "Seabed Stratosphere Freefall"
+variant: "b"
+variant_label: "Stratosphere Freefall"
+philosophy: "Precision night-jump avionics instrument cluster. High-contrast obsidian stratosphere canvas, aerodynamic Bricolage Grotesque display, ionized cyan telemetry locks, chamfered bezels, and zero-overshoot terminal-velocity snap physics."
+primary_mode: "dark"
+brand_domain: "real-time voice-steerable Windows computer-use agent"
+brand_type: "ui-rich"
+mono_for_code: true
+mono_for_metrics: true
+
+# ── PRIMITIVES ── Raw scales derived for Version B ("Stratosphere Freefall")
+primitives:
+  colors:
+    neutral: # Midnight Stratosphere obsidian & crisp slate-frost
+      50: "#F8FAFC"
+      100: "#EFF4FA"
+      200: "#CBD5E1"
+      300: "#94A3B8"
+      400: "#64748B"
+      500: "#475569"
+      600: "#334155"
+      700: "#1F2D4A"
+      800: "#162036"
+      900: "#0E1525"
+      950: "#070B14"
+    brand: # Ionized Cyan (#22D3EE)
+      50: "#ECFEFF"
+      100: "#CFFAFE"
+      200: "#A5F3FC"
+      300: "#67E8F9"
+      400: "#22D3EE"
+      500: "#06B6D4"
+      600: "#0891B2"
+      700: "#0E7490"
+      800: "#155E75"
+      900: "#164E63"
+      950: "#083344"
+    indigo: # Altitude Indigo (#818CF8)
+      100: "#E0E7FF"
+      400: "#818CF8"
+      500: "#6366F1"
+      900: "#1E1B4B"
+    red: # Ripcord Rose (#F43F5E)
+      50: "#FFF1F2"
+      500: "#F43F5E"
+      900: "#4C0519"
+    green: # Slipstream Emerald (#34D399)
+      50: "#ECFDF5"
+      500: "#34D399"
+      900: "#064E3B"
+    amber: # Altitude Amber (#FBBF24)
+      50: "#FFFBEB"
+      500: "#FBBF24"
+      900: "#78350F"
+  spacing: [0, 2, 4, 8, 12, 16, 20, 24, 32, 48, 64, 96]
+  radii: [0, 2, 6, 10, 14, 999]
+
+# ── SEMANTIC TOKENS ──
+tokens:
+  colors:
+    light: # Alabaster Avionics Daylight fallback mode
+      background: "{neutral.50}"
+      surface1: "{neutral.100}"
+      surface2: "#E2E8F0"
+      surface3: "{neutral.200}"
+      border: "{neutral.200}"
+      border_visible: "{neutral.300}"
+      text1: "{neutral.950}"
+      text2: "{neutral.600}"
+      text3: "{neutral.500}"
+      text4: "{neutral.400}"
+      accent: "{brand.600}"
+      accent_hover: "{brand.700}"
+      accent_subtle: "{brand.50}"
+      indigo: "{indigo.500}"
+      indigo_subtle: "{indigo.100}"
+    dark: # Primary Stratosphere mode
+      background: "{neutral.950}"
+      surface1: "{neutral.900}"
+      surface2: "{neutral.800}"
+      surface3: "{neutral.700}"
+      border: "{neutral.800}"
+      border_visible: "{neutral.700}"
+      text1: "{neutral.50}"
+      text2: "{neutral.200}"
+      text3: "{neutral.300}"
+      text4: "{neutral.400}"
+      accent: "{brand.400}"
+      accent_hover: "{brand.300}"
+      accent_subtle: "{brand.950}"
+      indigo: "{indigo.400}"
+      indigo_subtle: "{indigo.900}"
+    success: "{green.500}"
+    warning: "{amber.500}"
+    error: "{red.500}"
+    success_bg: { light: "{green.50}", dark: "{green.900}" }
+    warning_bg: { light: "{amber.50}", dark: "{amber.900}" }
+    error_bg:   { light: "{red.50}",   dark: "{red.900}" }
+
+  spacing:
+    none: 0
+    2xs: 2
+    xs: 4
+    sm: 8
+    md: 16
+    lg: 24
+    xl: 32
+    2xl: 48
+    3xl: 64
+    4xl: 96
+
+  radii:
+    none: 0
+    element: 2
+    control: 6
+    component: 10
+    container: 14
+    pill: 999
+
+  typography:
+    display:
+      family: "Bricolage Grotesque"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "68px"
+      weight: 700
+      line_height: 1.02
+      letter_spacing: "-0.03em"
+    heading:
+      family: "Bricolage Grotesque"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "34px"
+      weight: 700
+      line_height: 1.12
+      letter_spacing: "-0.025em"
+    subheading:
+      family: "Manrope"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "18px"
+      weight: 600
+      line_height: 1.3
+      letter_spacing: "-0.01em"
+    body:
+      family: "Manrope"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "14.5px"
+      weight: 400
+      line_height: 1.5
+      letter_spacing: "0em"
+    body_sm:
+      family: "Manrope"
+      fallback: "system-ui, -apple-system, sans-serif"
+      size: "13px"
+      weight: 500
+      line_height: 1.45
+      letter_spacing: "0em"
+    caption:
+      family: "JetBrains Mono"
+      fallback: "ui-monospace, Consolas, monospace"
+      size: "12px"
+      weight: 500
+      line_height: 1.4
+      letter_spacing: "0.01em"
+    label:
+      family: "JetBrains Mono"
+      fallback: "ui-monospace, Consolas, monospace"
+      size: "11px"
+      weight: 600
+      line_height: 1.3
+      letter_spacing: "0.12em"
+      text_transform: "uppercase"
+    mono:
+      family: "JetBrains Mono"
+      fallback: "ui-monospace, Consolas, monospace"
+      size: "12px"
+      weight: 500
+
+  elevation:
+    strategy: "rim-and-beacon"
+    light:
+      level1: "0 1px 3px rgba(7, 11, 20, 0.08), 0 0 0 1px rgba(7, 11, 20, 0.06)"
+      level2: "0 10px 24px rgba(7, 11, 20, 0.12), 0 0 0 1px rgba(6, 182, 212, 0.25)"
+      level3: "0 20px 48px rgba(7, 11, 20, 0.18)"
+    dark:
+      level1: "inset 0 1px 0 rgba(248, 250, 252, 0.07), 0 4px 16px rgba(0, 0, 0, 0.45)"
+      level2: "inset 0 1px 0 rgba(34, 211, 238, 0.18), 0 12px 32px rgba(0, 0, 0, 0.60), 0 0 14px rgba(34, 211, 238, 0.14)"
+      level3: "inset 0 1px 0 rgba(248, 250, 252, 0.12), 0 24px 64px rgba(0, 0, 0, 0.78), 0 0 16px rgba(129, 140, 248, 0.18)"
+
+  motion:
+    personality: "Terminal Velocity Lock — crisp zero-overshoot deceleration, aerodynamic clip-path wipes, sub-240ms avionics response"
+    easing_standard: "cubic-bezier(0.16, 1, 0.3, 1)"
+    easing_drawer_lock: "cubic-bezier(0.32, 0.72, 0, 1)"
+    easing_exit: "cubic-bezier(0.4, 0, 1, 1)"
+    duration_fast: "120ms"
+    duration_normal: "180ms"
+    duration_emphasis: "240ms"
+    reduced_motion: "opacity-and-color-only, zero spatial translation or clip-path sweep"
+
+  hero_stage:
+    preset: "sculptural-field"
+    observed_style:
+      description: "Diagonal translucent slipstream glass bars sweep across midnight stratosphere (#070B14) behind a luminous altimeter ring beacon emitting controlled cyan-indigo glow."
+      where_used: ["landing hero", "avionics stage", "final CTA"]
+    background:
+      medium: "sculptural"
+      recipe: "glass-bars"
+      color_mode: "palette"
+      saturation: "vibrant"
+      light_source: "top-right"
+      falloff: "radial"
+      vignette: "subtle"
+      texture: "clean"
+      motion: "static"
+      intensity: "subtle"
+      safe_zone: "masked-for-text"
+      color_palette: ["#070B14", "#0E1525", "#22D3EE", "#818CF8", "#34D399"]
+    hero:
+      subject: "luminous"
+      form: "ring"
+      placement: "off-center-right"
+      scale: "balanced"
+      tint: "gradient-from-palette"
+    relation:
+      type: "glow"
+      bleed: 30
+    disclaimer: "Constructed purely with CSS perspective glass bars and inline SVG beacon rings; zero WebGL dependencies."
+
+  iconography:
+    observed_style:
+      description: "Geometric 2px stroke precision glyphs with crisp rounded caps and cockpit instrument symmetry."
+      stroke_weight: "medium"
+      corner_treatment: "soft"
+      fill_style: "outline"
+      form_language: "geometric"
+      visual_density: "minimal"
+    fallback_kit:
+      name: "Lucide"
+      weight: "2px"
+      match_score: "high"
+      match_reasoning: "Lucide's strict 24x24 geometric grid and uniform 2px strokes match Version B's avionics bezels and Manrope/Bricolage Grotesque geometry. Rendered strictly as self-contained inline SVG glyphs in HTML views."
+      cdn: "inline-svg-only"
+      icon_class_prefix: "sb-icon-b-"
+    disclaimer: "All UI icons in Seabed Version B are rendered as 100% self-contained inline SVG glyphs styled after Lucide 2px—zero external CDN icon requests."
+
+components:
+  button_primary:
+    source: "observed"
+    background: "{brand.400}"
+    color: "{neutral.950}"
+    padding: "10px 18px"
+    radius: "{radii.control}"
+    font_weight: 700
+    border: "1px solid rgba(34, 211, 238, 0.55)"
+    shadow: "0 0 14px rgba(34, 211, 238, 0.25)"
+    hover: { background: "{brand.300}", shadow: "0 0 16px rgba(34, 211, 238, 0.40)" }
+    active: { transform: "scale(0.97)" }
+  button_secondary:
+    source: "observed"
+    background: "{neutral.800}"
+    color: "{neutral.50}"
+    padding: "10px 18px"
+    radius: "{radii.control}"
+    font_weight: 600
+    border: "1px solid {neutral.700}"
+    hover: { background: "{neutral.700}", border_color: "{brand.400}" }
+  button_ghost:
+    source: "derived"
+    background: "transparent"
+    color: "{neutral.200}"
+    padding: "9px 14px"
+    radius: "{radii.control}"
+    border: "1px solid transparent"
+    hover: { background: "{neutral.800}" }
+  button_destructive:
+    source: "derived"
+    background: "{red.500}"
+    color: "#FFFFFF"
+    padding: "10px 18px"
+    radius: "{radii.control}"
+    border: "1px solid rgba(244, 63, 94, 0.65)"
+  keycap_chip:
+    source: "derived"
+    background: "{neutral.800}"
+    color: "{brand.300}"
+    border: "1px solid {neutral.700}"
+    bottom_ledge: "1px solid {brand.400}"
+    radius: "{radii.element}"
+    font_family: "JetBrains Mono"
+    padding: "3px 8px"
+  card_standard:
+    source: "observed"
+    background: "{neutral.900}"
+    border: "1px solid {neutral.800}"
+    radius: "{radii.component}"
+    padding: "20px"
+  card_featured:
+    source: "observed"
+    background: "{neutral.800}"
+    border: "1px solid {neutral.700}"
+    radius: "{radii.container}"
+    padding: "24px"
+  input_field:
+    source: "derived"
+    height: "40px"
+    background: "{neutral.950}"
+    border: "1px solid {neutral.700}"
+    border_focus: "1px solid {brand.400}"
+    radius: "{radii.control}"
+    padding: "8px 12px"
+  pill_switcher:
+    source: "observed"
+    track_bg: "{neutral.900}"
+    capsule_bg: "{brand.400}"
+    capsule_text: "{neutral.950}"
+    radius: "{radii.control}"
+    height: "36px"
+  hud_pill:
+    source: "observed"
+    background: "{neutral.900}"
+    surface_inset: "{neutral.800}"
+    border: "1px solid {neutral.700}"
+    text: "{neutral.50}"
+    accent_wave: "{brand.400}"
+    ripcord_accent: "{red.500}"
+    radius: "{radii.pill}"
+
+app_screen:
+  archetype: "dashboard"
+  frame: "browser"
+  frame_params:
+    url: "localhost:8780/?variant=b"
+    title: "Seabed — Stratosphere Avionics Console (R0 vs R7)"
+  content_seed: "Split-screen R0 legacy agent vs R7 4-loop concurrent Seabed avionics telemetry race with S1-S6 scene triggers and horizon meters"
+  required_tokens_checklist:
+    - "background, surface1, surface2, surface3, border, border_visible"
+    - "text1, text2, text3, text4"
+    - "accent, accent_subtle, success, warning, error"
+    - "display, heading, subheading, body, body_sm, caption, label"
+    - "spacing 2xs..4xl and radii none..pill"

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="seabed-logo-a-mono-light-title">
+  <title id="seabed-logo-a-mono-light-title">Seabed Canopy and Horizon Crest Logo — Monochrome Light (Version A)</title>
+  <g id="symbol" fill="#FFFCEA">
+    <path d="M 24.5 115 A 106 106 0 0 1 80.5 43 L 89.5 114 C 68 101.5 45.5 103.5 24.5 115 Z"/>
+    <path d="M 97.5 38 A 106 106 0 0 1 158.5 38 L 149.5 114 C 135.5 100.5 120.5 100.5 106.5 114 Z"/>
+    <path d="M 175.5 43 A 106 106 0 0 1 231.5 115 C 210.5 103.5 188 101.5 166.5 114 Z"/>
+    <circle cx="128" cy="146" r="12.5"/>
+    <path d="M 46 141 L 128 222 L 210 141 L 183 141 L 128 194 L 73 141 Z"/>
+  </g>
+</svg>
