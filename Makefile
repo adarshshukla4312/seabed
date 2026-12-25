@@ -4,22 +4,22 @@ PYTEST := $(PYTHON) -m pytest
 .PHONY: setup audio test bench-dry-run bench analyze dashboard record-demo ab-studio record-ab-gifs version-status version-log version-bump
 
 setup:
-	uv venv .venv --python 3.12
+	uv venv .venv
 	uv pip install --python .venv/bin/python -e ".[dev]"
-	uv pip install --python .venv/bin/python faster-whisper
+	uv pip install --python .venv/bin/python -e ".[stt]"
 
 audio:
 	$(PYTHON) -m benchmark.generate_audio
 
 test:
-	$(PYTEST) -v
+	$(PYTHON) -m unittest discover -s tests -p "test_*.py" -q
 
 bench-dry-run:
 	$(PYTHON) -m benchmark.harness --mode dry-run --output-dir results/dry_run
 	$(PYTHON) -m benchmark.analyze --input-dir results/dry_run
 
 bench:
-	$(PYTHON) -m benchmark.harness --mode live --provider $${CUA_PROVIDER:-groq} --output-dir results/live
+	$(PYTHON) -m benchmark.harness --mode live --provider $${CUA_PROVIDER:-gemini} --output-dir results/live
 	$(PYTHON) -m benchmark.analyze --input-dir results/live
 
 tradeoffs:

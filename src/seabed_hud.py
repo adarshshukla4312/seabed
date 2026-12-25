@@ -1,11 +1,11 @@
 """Native Windows Seabed Floating Control Pill & Click-Through Graphics Overlay.
 
 Two coordinated Win32 windows on the main Tkinter thread (fed by a lock-free command queue):
-  1. Top-center draggable glassmorphic pill:
-     - 18-bar animated real-time voice waveform
+  1. Top-center draggable Stratosphere Freefall (default; Canopy Daylight via --hud-variant a) control pill:
+     - Vector Altimeter Slipstream Wing mark + 18-bar animated FFT peak-hold waveform
      - Live streaming transcript + inline text command bar (restores previous window focus!)
-     - State-reactive glowing border aura (LISTENING, HEARING, THINKING, ACTING, ABORTED, MUTED)
-     - Action + latency badge, Mic mute toggle, Settings modal (API keys/STT/Gemini Live), STOP, Close
+     - State-reactive bezel and micro-tags (LISTENING, HEARING, THINKING, ACTING, ABORTED, MUTED)
+     - Telemetry readout, Mic mute toggle, Settings modal (GEMINI_API_KEY / GROQ_API_KEY), STOP, Close
   2. Full-screen transparent click-through overlay (WS_EX_LAYERED | WS_EX_TRANSPARENT):
      - Glowing target bounding boxes with corner brackets + floating pill labels
      - Smooth animated AI ghost cursor with motion trail
@@ -622,8 +622,8 @@ class SeabedHUD:
             e.pack(fill="x", padx=pad, pady=(3, int(10 * s)), ipady=int(5 * s))
             return e
 
-        e_gem = _row("GEMINI_API_KEY (free Gemini Live — aistudio.google.com/apikey)", self._settings.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", "")), secret=True)
-        e_groq = _row("GROQ_API_KEY (free Whisper Turbo — console.groq.com/keys)", self._settings.get("GROQ_API_KEY", os.environ.get("GROQ_API_KEY", "")), secret=True)
+        e_gem = _row("GEMINI_API_KEY (Gemini Live STT + turn gate — aistudio.google.com/apikey)", self._settings.get("GEMINI_API_KEY", os.environ.get("GEMINI_API_KEY", "")), secret=True)
+        e_groq = _row("GROQ_API_KEY (planner + Whisper Turbo hedge — console.groq.com/keys)", self._settings.get("GROQ_API_KEY", os.environ.get("GROQ_API_KEY", "")), secret=True)
         e_lang = _row("Online STT Language (e.g. en-IN, en-US)", self._settings.get("STT_LANG", "en-IN"))
 
         def _save() -> None:

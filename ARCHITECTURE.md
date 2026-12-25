@@ -43,7 +43,7 @@ flowchart LR
 | Area | Choice made | Why it beat the alternative |
 | :--- | :--- | :--- |
 | **Perception & OS events** | **Dual persistent COM STA workers** (`Seabed-UIA-Perception` and `Seabed-UIA-Action`) plus a Win32 `SetWinEventHook` bus (`EVENT_SYSTEM_FOREGROUND`, `OBJECT_CREATE`, `OBJECT_NAMECHANGE`) and `DocumentRange.GetText()`-first reading | Eliminated per-call COM init overhead and stopped slow page reads from blocking clicks. Reading `DocumentRange` before `GetVisibleRanges` cut Electron and Chromium page extraction from `5,174 ms` to **`113 ms`** (`45x` faster). |
-| **Grounding & tab coherence** | **Accessibility-first (UIA text)** with cached `RuntimeId` and `SelectionItemIsSelectedProperty`, escalating to `768px` [Set-of-Mark](https://arxiv.org/abs/2310.11441) JPEG screenshots only when UIA is empty or stuck | Common desktop actions finish in one text call (`387-509 ms`) instead of sending ~2K-token screenshots every turn. Preserving all visible `TabItem` siblings intact in prompt ranking stopped tab-switching loops. |
+| **Grounding & tab coherence** | **Accessibility-first (UIA text)** with cached `RuntimeId` and `SelectionItemIsSelectedProperty`, escalating to [Set-of-Mark](https://arxiv.org/abs/2310.11441) JPEG screenshots (`512px` default on live desktop; `768px` in `S1`-`S6` browser benchmarks) only when UIA is empty or stuck | Common desktop actions finish in one text call (`387-509 ms`) instead of sending ~2K-token screenshots every turn. Preserving all visible `TabItem` siblings intact in prompt ranking stopped tab-switching loops. |
 | **Audio & hedged STT** | Speaker-proximity **Silero ONNX VAD** (`2.1 MiB`, honors calibrated `speech_rms_ema`, `keep_thresh`, and `self_speaking` TTS gating), **concurrent startup warmup**, and **parallel tail-hedged STT** (Gemini Live primary, racing `groq:whisper-large-v3-turbo` after `0.65 s`) | Healthy turns (~90%, `162-247 ms`) spend zero Groq STT quota. Stalled WebSocket turns cut recovery from `2.1-2.8 s` down to under `1.0 s`, while near-field energy floors block distant room voices before STT. |
 | **Acoustic + semantic turn gating** | Pure-NumPy 80-bin Slaney log-mel + **[Smart Turn v3.2](https://github.com/pipecat-ai/smart-turn) ONNX** (`8.3 MiB`, `26.5 ms` p50 CPU) fused symmetrically with INT8 **[Kinglet](https://huggingface.co/sahilmahendrakar/Kinglet-2B) ONNX** (`55.8 MiB`, `2-5 ms` CPU) and `gemini-decision-2` cloud fallback (`220 ms`, `0` fail-opens) | High-confidence acoustic completion (`>= 0.90`) overrides frozen macOS Kinglet false-holds so crisp Windows commands finish in `224-320 ms`, while rising mid-clause pitch (`< 0.35`) stretches silence to `640-768 ms`. |
 | **Two-speed local direct-dispatch** | Pure-NumPy L2-regularized multinomial softmax safety head (`direct_dispatch_head.npz`, `6.6 KB`, `<0.1 ms` CPU, zero PyTorch) over Kinglet's 384-dim embeddings requiring **dual consensus** and aggregating split `app:*` + `win:*` probability mass | Inspired by my earlier `bge-small-en-v1.5` embedding gate in [Kairo](https://github.com/adarshshukla4312/Kairo). Raw Kinglet cosines scored `"Never close Seabed."` at `0.9975` on `sys:quit` and `"Minimize Brave browser."` at `0.9578` on `app:Brave`; the calibrated safety head achieved **`0` false positives** across 54 unseen holdout prompts and 455 real logged utterances while executing clean quit/stop/app commands at **`$0` LLM cost** in **`262-408 ms` post-VAD** (`521-961 ms` speech-end). |
@@ -93,16 +93,13 @@ sequenceDiagram
     E->>E: Freshness + caption + confirmation guards -> UIA pattern / SendInput
 ```
 
-## Dual-Variant Visual HUD & Design System
+## Live Visual HUD (Stratosphere Freefall)
 
-Seabed ships a non-activating floating control pill and click-through desktop overlay ([`src/seabed_hud.py`](src/seabed_hud.py)) plus a browser-based comparison studio ([`demo/ab_studio.py`](demo/ab_studio.py)) across two distinct design directions documented in [`design/seabed-design/DESIGN_PHILOSOPHY.md`](design/seabed-design/DESIGN_PHILOSOPHY.md):
+Seabed ships a non-activating floating control pill and click-through desktop overlay ([`src/seabed_hud.py`](src/seabed_hud.py)) defaulting to the **Stratosphere Freefall (Variant B)** avionics theme:
 
-| Variant | CLI flag | Palette & visual identity | Where it lives |
-| :--- | :--- | :--- | :--- |
-| **Canopy Daylight (A)** | `--hud-variant a` | Warm paper surface (`#FFFCEA`), ink borders (`#111827`), cobalt (`#1D4ED8`) and signal coral (`#C82814`) state badges | `src/seabed_hud.py`, `design/logos/seabed-logo-a-*.svg`, `design/seabed-design/design-model-a.yaml` |
-| **Stratosphere Freefall (B)** | `--hud-variant b` (default) | Chamfered night-cockpit obsidian chassis (`#070B14`), recessed `#0E1525` instrument bays, `#1F2D4A` hairline bezel, Altimeter Slipstream Wing vector logo with radar sweep, 18-bar cyan/indigo FFT waveform with `#A5F3FC` peak-hold ticks, `#162036` keycaps, and Ripcord Rose `#BE123C` STOP button | `src/seabed_hud.py`, `design/logos/seabed-logo-b-*.svg`, `design/seabed-design/design-model-b.yaml` |
-
-Both themes enforce `>= 4.5:1` contrast, show real-time 18-bar audio waveforms, target-lock corner brackets, click ripples, inline keyboard fallback, and response/confirmation cards without stealing window focus from the active desktop app. Run `make ab-studio` (`http://127.0.0.1:8782/`) to inspect both variants side by side alongside 24 recorded interaction GIFs (`results/ab_gifs/`).
+- **Chassis & telemetry:** chamfered night-cockpit obsidian chassis (`#070B14`), recessed `#0E1525` instrument bays, `#1F2D4A` hairline bezel, and a vector Altimeter Slipstream Wing logo with an animated radar sweep.
+- **Audio & state feedback:** real-time 18-bar cyan/indigo FFT waveform with `#A5F3FC` peak-hold ticks, `4px`-radius monospace state micro-tags, `#162036` tactile keycaps (`MIC`, `⚙`, `×`), and a Ripcord Rose (`#BE123C`) `STOP` button.
+- **Click-through overlay:** target-lock corner brackets, click ripples, inline text command fallback, and response/confirmation cards that never steal window focus from the active desktop app (`>= 4.5:1` WCAG contrast throughout; an alternate light theme is available via `--hud-variant a`).
 
 ## Module Map
 
@@ -120,10 +117,10 @@ Both themes enforce `>= 4.5:1` contrast, show real-time 18-bar audio waveforms, 
 | `src/dsl.py` | Compact DSL grammar (`C`, `T`, `K`, `L`, `READ`, `CLIP`, `FOCUS`, `WINOP`, `SAY`, `ASK`, `QUIT`) and streaming `LineParser` |
 | `src/executor.py` | UIA-pattern-first execution with DPI-aware Win32 `SendInput`, clipboard-preserving `Ctrl+V`, and UTF-16LE fallback |
 | `src/safety_guard.py` | Window identity + `64x64` blurred ROI freshness checks + optional DOM label verification |
-| `src/seabed_hud.py` | Dual-theme (`a` / `b`) non-activating floating control pill and click-through visual target overlay |
+| `src/seabed_hud.py` | Non-activating Stratosphere Freefall floating control pill (default; light theme via `--hud-variant a`) and click-through visual target overlay |
 | `src/session_logger.py` / `session_review.py` | Correlated per-session timing logs, step traces, turn decisions, and post-run attribution |
 | `scripts/train_direct_dispatch_head.py` | Zero-PyTorch pure-NumPy L2 softmax trainer with zero-leakage cosine filtering (`sim <= 0.86`, runs in `0.88 s`) |
-| `demo/web_dashboard.py` & `demo/ab_studio.py` | Split-screen latency comparison dashboard (`:8780`) and interactive A/B design review studio (`:8782`) |
+| `demo/web_dashboard.py` | Split-screen `S1`-`S6` latency comparison dashboard (`http://127.0.0.1:8780/`) |
 
 **Local logs vs committed benchmarks:** Reproducible `S1`-`S6` / `R0`-`R7` benchmark outputs live in `results/live/`, `results/live_v2/`, and `results/live_groq/`. Interactive Windows sessions write four local files per run under `results/desktop_sessions/` (`session_<id>.jsonl`, `traces_<id>.jsonl`, `turn_decisions_<id>.jsonl`, and `audio_<id>/` WAV clips), which stay excluded from Git for privacy.
 

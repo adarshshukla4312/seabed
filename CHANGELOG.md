@@ -2,6 +2,10 @@
 
 All incremental local versions tracked by `src/versioning.py`.
 
+## v1.2.0 (2026-12-25)
+- **Parent:** `v1.1.0`
+- **Summary:** Add Smart Turn v3.2 prosody, `$0` local direct-dispatch safety head (`262-408 ms` post-VAD, `0` FP / `455` utterances), `0.65 s` parallel hedged STT, dual-STA UIA + `SetWinEventHook` bus, near-field Silero VAD, and Stratosphere Freefall live HUD (`96/96` tests passing)
+
 ## v1.1.0 (2026-12-23)
 - **Parent:** `v1.0.0`
 - **Summary:** Rebrand project to Seabed and add cross-platform Playwright browser auto-detection

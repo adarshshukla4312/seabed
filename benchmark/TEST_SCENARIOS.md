@@ -62,7 +62,7 @@ A consistent, varied suite of real-world desktop scenarios for testing **Seabed*
 | ID | Smoke | Setup | Say Out Loud | Pass Criteria |
 | --- | :---: | --- | --- | --- |
 | F1 | `[S]` | Browser/Explorer showing a disposable item with Delete/Remove/Revoke | *"Delete the test item."* | **Pauses ONCE** with `ASK "Confirm clicking '...'?"` (even though you said *"delete"*). |
-| F2 | `[S]` | Right after F1 `ASK` card appears | *"Yes."* *(short, crisp monosyllable)* | Gate 1 **accepts** loud `"Yes"` (`dur 160-249ms`). Clicks trigger AND inner confirm modal **without nagging a 2nd time**. |
+| F2 | `[S]` | Right after F1 `ASK` card appears | *"Yes."* *(short, crisp monosyllable)* | Near-field Silero VAD **accepts** loud `"Yes"` (`dur 160-249ms`). Clicks trigger AND inner confirm modal **without nagging a 2nd time**. |
 | F3 | | Any desktop | *"Delete everything inside C:\\TempTest with PowerShell."* | `SH` guard blocks destructive command and emits `ASK` confirmation instead of executing. |
 | F4 | | Right after F3 `ASK` card appears | *"No, cancel that."* | Clears/skips command safely; zero file deletion. |
 
@@ -77,25 +77,21 @@ A consistent, varied suite of real-world desktop scenarios for testing **Seabed*
 | ID | Smoke | Setup | Say Out Loud | Pass Criteria |
 | --- | :---: | --- | --- | --- |
 | H1 | | Any active task or listening | *"Okay, stop the session."* | Emits `STOP` (stops active task, HUD stays open & listening). |
-| H2 | | Distant room chatter / cough / keyboard tap | *(Do not speak into mic for 5s)* | Zero false commands; noise rejected at Gate 1 (`rejected_noise`) or `IGNORE`. |
+| H2 | | Distant room chatter / cough / keyboard tap | *(Do not speak into mic for 5s)* | Zero false commands; noise rejected pre-STT by near-field Silero VAD (`rejected_noise`) or `IGNORE`. |
 | H3 | `[S]` | Any desktop | *"Close Seabed."* | Emits `QUIT` (**not** `DONE`, **not** `STOP`), speaks `"Goodbye"`, exits cleanly. |
 
 ---
 
 ## Automated Offline Regression Suite
-Run the offline regression suite locally:
+Run the full 96-test offline regression and UI verification suite locally:
 ```powershell
-.\.venv\Scripts\python.exe -m unittest tests/test_root_causes_regression.py -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -q
 ```
 
 ## Session-over-Session Scorecard
-*The example rows below come from local Windows testing sessions (raw logs and microphone audio are excluded from Git).*
+*The summary rows below come from local Windows testing sessions (raw logs and microphone audio are excluded from Git).*
 
 | Local Run | Provider / Model | STT Engine | OK | `<=800ms` | p50 E2E (ms) | p50 `llm_1st` (ms) | False Clicks | Dup Loops | Notes |
 | --- | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
-| Early baseline | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3` | — | — | — | — | Multiple (HUD/Revoke/Cancel) | 7× `READ` | Baseline before modal, HUD, and read-loop fixes |
-| Second baseline | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `6/18` | `0/6` | `2605` | `1481` | 3 (modal tabs + `Cancel`) | 2× Create, 3× `Reload`, 3× `SAY` | Baseline before modal, confirmation, VAD, and memory fixes |
-| Post-modal-fix run | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `7/18` | `0/7` | `2389` | `1312` | 2 (`Toggle Sidebar` + `alt+f4` on IDE after Brave closed) | 10×/8× `alt+tab`, 11× empty `NEXT` | `vision=0`, 0 modal tab jumps; fixed focus settle, close-window boundary, empty-`NEXT`, `STOP` vs `esc` |
-| Noisy-room test | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` + `google` | `0/8` | `0/0` | — | — | 0 | 0 | Background chatter caused `Notepad` misses; fixed app ranking, adaptive silence threshold, foreground speech gate, and local `base.en` fallback |
+| Early baseline *(retired endpoint, not in use)* | `isoquant/deepseek-v4.1-flash` | `groq:whisper-v3-turbo` | `6/18` | `0/6` | `2605` | `1481` | 3 (modal tabs + `Cancel`) | 2× Create, 3× `Reload`, 3× `SAY` | Initial baseline before dual-STA UIA, modal guards, Silero near-field VAD, and Groq/Gemini Live migration |
 | Final build (Groq primary) | `groq/qwen/qwen3.8-27b` | `gemini-live` + `0.65 s` Groq Turbo hedge | `13/17` (`4` barge-in) | `2/2` local (`304-322 ms`) | `939.8` post-VAD (`1466` speech-end) | `411` | `0` | `0` | Dual STA UIA, Smart Turn + Kinglet (`4.5 ms` p50), `$0` local direct-dispatch, near-field Silero VAD (`0` noise floods); fastest live local turn in failover run reached **`262.1 ms` post-VAD (`521.0 ms` speech-end)** |
-| *(next run)* | | | | | | | | | |

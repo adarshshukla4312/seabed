@@ -56,15 +56,15 @@ Measured in headless Linux Chrome (`results/live/summary.json`):
 - **Local overhead at `R7`:** `0.0 ms` observation wait, `0.295 ms` CPU staleness check (`0.363 ms` `p95`), and `5.523 ms` click execution (`100%` hit rate, `6.59 px` mean error). Over `90%` of remaining time is cloud API TTFT.
 - **Trimmed prompt v2 (`results/live_v2/s1_ab_v2.jsonl`, `n=8`):** lowered `R0 -> R7` from `1,189.9 ms` (`$0.000441`) to `887.4 ms` (`$0.000112`, **`-74.6%` cost**).
 
-## Secondary Check & Removed Providers
+## Retired & Secondary Endpoints (Not Used in Final Ablation or Default Stack)
 
-Only `gemini-3.1-flash-lite-preview` carries the full `R0 -> R7` and `S2 -> S6` study. Three other endpoints were evaluated briefly during development:
+Only `gemini-3.1-flash-lite-preview` carries the full `R0 -> R7` and `S2 -> S6` single-API ablation study, and only `groq/qwen/qwen3.8-27b` (with `openai/gpt-oss-120b` / `gemini-3.5-flash-lite` failover) is used in the active Windows desktop build. The earlier endpoints below are recorded strictly to explain why they were retired and are **not in use** as primary targets:
 
-| Endpoint | Status | Result | When & Why Changed |
+| Endpoint | Current Status | Result | Why Retired or Scoped |
 | :--- | :--- | :--- | :--- |
-| **`gemini-3.5-flash-lite`** | Archived (`results/live_gemini35_archive/`) | `R0=2,838 ms`, `R5=790.5 ms`, `R7=3,302.3 ms` | First ablation target; hit API `503` and 3 s tail stalls during `R7`, replaced by `gemini-3.1-flash-lite-preview`. |
-| **`isoquant/deepseek-v4.1-flash`** | Removed (local-only, excluded from Git) | `R0=4,033.5 ms` -> `R7=2,043.0 ms` (`-49.3%`) | Early Windows testbed; dropped due to a `1.4-2.0 s` TTFT floor that blocked sub-1 s desktop turns. |
-| **`groq/qwen/qwen3.8-27b`** | Cross-provider check (`results/live_groq/`, `n=5`) | `R0=664.4 ms` (`0/5` hit) -> `R7=529.2 ms` (`5/5` hit, `p95=700.5 ms`) | Confirmed `R7` generalizes to a second API; runs over HTTP/1.1 + `TCP_NODELAY` because Python `h2` ran 4x-7x slower through Cloudflare. |
+| **`isoquant/deepseek-v4.1-flash`** | **Not in use** (retired; local logs excluded from Git) | `R0=4,033.5 ms` -> `R7=2,043.0 ms` (`-49.3%`) | Early Windows testbed; retired completely because its `1.4-2.0 s` TTFT floor made sub-1 s desktop turns impossible. |
+| **`gemini-3.5-flash-lite`** (ablation) | **Not in use for `R0 -> R7`** (archived under `results/live_gemini35_archive/`; retained only as a live vision failover) | `R0=2,838 ms`, `R5=790.5 ms`, `R7=3,302.3 ms` | Replaced by `gemini-3.1-flash-lite-preview` for the `R0 -> R7` benchmark after intermittent API `503`s and 3 s tail stalls during `R7`. |
+| **`groq/qwen/qwen3.8-27b`** | Active desktop planner & secondary `S1` check (`results/live_groq/`, `n=5`) | `R0=664.4 ms` (`0/5` hit) -> `R7=529.2 ms` (`5/5` hit, `p95=700.5 ms`) | Confirmed `R7` generalizes to a second API; runs over HTTP/1.1 + `TCP_NODELAY` because Python `h2` ran 4x-7x slower through Cloudflare. |
 
 ## Live Windows Desktop Testing Progression (38 Sessions)
 
@@ -105,16 +105,16 @@ Raw Kinglet cosine scores alone cannot safely dispatch locally (`"Never close Se
 
 ### 3. Speech-to-Text Comparison (48 Recorded Microphone Clips, `153.57 s`)
 
-Local engines capped at 2 CPU threads; proxy WER compares local transcripts against logged cloud transcripts (`n = 40`, not human reference text).
+Local engines were capped at 2 CPU threads; proxy WER compares local transcripts against logged cloud transcripts (`n = 40`, not human reference text). `moonshine:small-streaming-en`, `faster-whisper small`, and `Earlybird-29M` are **not used in the active live pipeline**; they are listed below solely as offline evaluation evidence showing why Seabed runs Gemini Live + `0.65 s` Groq Whisper Turbo hedge (+ `faster-whisper base.en` offline fallback).
 
-| Engine | Load (ms) | Disk / RSS (MiB) | p50 (ms) | RTF | Proxy WER | Verdict |
+| Engine | Load (ms) | Disk / RSS (MiB) | p50 (ms) | RTF | Proxy WER | Status & Verdict |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
-| **Gemini Live (`gemini-transcribe-live-1`)** | - | 0 / - | **220.1-294.6** | 0.090 | ref | **Primary cloud STT** (`9/10` on strict `"Antigravity"` recognition) |
-| Groq `whisper-large-v3-turbo` (`n = 7`) | - | 0 / - | 509.8 | 0.233 | ref | **Parallel `0.65 s` tail-hedge** (`~250-510 ms`) |
-| [`moonshine:small-streaming-en`](https://github.com/moonshine-ai/moonshine) | 884.7 | 135.9 / 356.2 | 241.2 | 0.096 | 0.344 | **Dropped for live voice** (misheard Indian-English app names in real tests) |
-| **`faster-whisper base.en`** (Seabed prompt) | 5,546.9 | 140.9 / 326.4 | 991.5 | 0.347 | 0.347 | **Promptable offline fallback** (`"Seabed"` `0/3 -> 2/3`) |
-| `faster-whisper small` (`en`) | 2,502.4 | 463.7 / 702.7 | 2,844.0 | 0.893 | **0.306** | Too slow for live voice (`auto` lang: `5,365.6 ms`) |
-| [Earlybird-29M](https://arxiv.org/abs/2611.14421) (4-bit) | 5,977.6 | 16.8 / 617.5 | 135.5 | 0.054 | **0.519** | **Rejected** (`"extract"` `0/3`, `"notepad"` `0/4`) |
+| **Gemini Live (`gemini-transcribe-live-1`)** | - | 0 / - | **220.1-294.6** | 0.090 | ref | **Active primary STT** (`9/10` on strict `"Antigravity"` recognition) |
+| **Groq `whisper-large-v3-turbo`** (`n = 7`) | - | 0 / - | 509.8 | 0.233 | ref | **Active `0.65 s` parallel tail-hedge** (`~250-510 ms`) |
+| **`faster-whisper base.en`** (Seabed prompt) | 5,546.9 | 140.9 / 326.4 | 991.5 | 0.347 | 0.347 | **Active offline fallback** (`"Seabed"` `0/3 -> 2/3` when cloud STT is unavailable) |
+| [`moonshine:small-streaming-en`](https://github.com/moonshine-ai/moonshine) | 884.7 | 135.9 / 356.2 | 241.2 | 0.096 | 0.344 | **Not in use (dropped):** burned 356 MiB RAM and misheard Indian-English app names in live tests |
+| `faster-whisper small` (`en`) | 2,502.4 | 463.7 / 702.7 | 2,844.0 | 0.893 | **0.306** | **Not in use (too slow):** `2.8 s` median latency (`5.4 s` with `auto` lang) exceeded live budget |
+| [Earlybird-29M](https://arxiv.org/abs/2611.14421) (4-bit) | 5,977.6 | 16.8 / 617.5 | 135.5 | 0.054 | **0.519** | **Not in use (rejected):** garbled action verbs and app names (`"extract"` `0/3`, `"notepad"` `0/4`) |
 
 ### 4. Local Turn Gate (`scripts/eval_kinglet_gate.py`)
 

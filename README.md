@@ -24,12 +24,11 @@ Built for the Scogo AI Internship Challenge to measure how much latency can be e
 
 | File | What is inside |
 | :--- | :--- |
-| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Four-loop design, two-speed voice pipeline, dual-variant HUD, module map, and answers to the 4 concurrency challenges |
+| **[ARCHITECTURE.md](ARCHITECTURE.md)** | Four-loop design, two-speed voice pipeline, Stratosphere Freefall HUD, module map, and answers to the 4 concurrency challenges |
 | **[BENCHMARKS.md](BENCHMARKS.md)** | Single-API `R0 -> R7` ablations, live Windows progression across 38 sessions, DirectDispatch precision, Smart Turn, and STT benchmarks |
 | **[CHALLENGES_AND_SOLUTIONS.docx](CHALLENGES_AND_SOLUTIONS.docx)** | First-person engineering letter covering real Windows bugs, audio findings, and root-cause fixes |
-| **[design/seabed-design/DESIGN_PHILOSOPHY.md](design/seabed-design/DESIGN_PHILOSOPHY.md)** | Dual-variant UI spec (**Canopy Daylight** vs **Stratosphere Freefall**), vector SVG logos, and animated interaction GIFs (`results/ab_gifs/`) |
 | **[benchmark/TEST_SCENARIOS.md](benchmark/TEST_SCENARIOS.md)** | Repeatable voice test suite across 8 categories (launch, tabs, media, reading, multi-step, safety, barge-in, exit) |
-| **[results/demo_split_screen.mp4](results/demo_split_screen.mp4)** | Split-screen comparison video (sequential baseline vs concurrent engine) |
+| **[results/demo_split_screen.mp4](results/demo_split_screen.mp4)** | Automated `S1`-`S6` browser benchmark split-screen comparison video (sequential baseline vs concurrent engine) |
 
 ## Replication guide
 
@@ -57,16 +56,10 @@ Optional extras depending on what you want to run:
 
 ### 2. Zero-API-key verification (runs offline)
 
-Verify all 96 unit, regression, and UI design tests with zero API keys:
+Verify all 96 unit, regression, and UI verification tests with zero API keys:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -q
-```
-
-Inspect both UI themes (**Stratosphere Freefall** vs **Canopy Daylight**), vector SVG logos, and all 24 recorded interaction GIFs in the local review studio (`http://127.0.0.1:8782/`):
-
-```powershell
-.\.venv\Scripts\python.exe -m demo.ab_studio
 ```
 
 ### 3. Live voice desktop agent setup (Windows 11)
@@ -95,16 +88,16 @@ Seabed runs immediately with cloud turn classification if you skip the local mod
 
 #### Launch, dry-run preview, and session review
 
-Preview the floating HUD with Gemini Live STT without sending real clicks or keystrokes (`--dry-run`):
+Preview the floating HUD (defaults to the **Stratosphere Freefall** Variant B dark avionics theme) with Gemini Live STT without sending real clicks or keystrokes (`--dry-run`):
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.seabed_app --dry-run --stt gemini-live --hud-variant b
+.\.venv\Scripts\python.exe -m src.seabed_app --dry-run --stt gemini-live
 ```
 
 Launch the live Windows voice agent:
 
 ```powershell
-.\.venv\Scripts\python.exe -m src.seabed_app --stt gemini-live --turn-gate auto --hud-variant b
+.\.venv\Scripts\python.exe -m src.seabed_app --stt gemini-live --turn-gate auto
 ```
 
 After exiting (say *"Close Seabed"* or click `×`), inspect per-phase timings, step traces, turn decisions, and failure attribution from the local session log:
@@ -114,10 +107,10 @@ After exiting (say *"Close Seabed"* or click `×`), inspect per-phase timings, s
 ```
 
 Key CLI flags:
-- `--hud-variant {a,b}` selects the floating HUD theme: `b` (**Stratosphere Freefall**, default chamfered obsidian avionics chassis with Altimeter Slipstream Wing logo, 18-bar FFT peak-hold waveform, and Ripcord Rose STOP keycap) or `a` (**Canopy Daylight**, warm paper editorial theme).
 - `--dry-run` previews HUD state and overlay targets without sending real clicks or keystrokes.
-- `--stt {auto,gemini-live,gemini,groq,whisper}` selects the speech-to-text backend (`auto` uses `gemini-live` with a `0.65 s` parallel Groq Turbo hedge and local `faster-whisper` offline fallback).
+- `--stt {auto,gemini-live,groq,whisper}` selects the speech-to-text backend (`auto` uses `gemini-live` with a `0.65 s` parallel Groq Turbo hedge and local `faster-whisper` offline fallback).
 - `--turn-gate {auto,kinglet,gemini,off}` controls local vs cloud end-of-turn classification.
+- `--hud-variant {b,a}` defaults to `b` (**Stratosphere Freefall**, chamfered obsidian avionics chassis with Altimeter Slipstream Wing logo, 18-bar FFT peak-hold waveform, and Ripcord Rose STOP keycap); pass `a` for an optional high-contrast light theme.
 - `--no-smart-turn` / `--no-direct-dispatch` / `--no-record-audio` disable acoustic prosody tuning, local `$0` fast-path execution, or local 16 kHz WAV clip recording under `results/desktop_sessions/`.
 
 ### 4. Reproduce the `S1`-`S6` / `R0`-`R7` browser benchmarks
@@ -138,7 +131,7 @@ $env:CUA_PROVIDER="gemini"; $env:CUA_MODEL="gemini-3.1-flash-lite-preview"
 .\.venv\Scripts\python.exe -m demo.web_dashboard
 ```
 
-On Linux/macOS with `make` and `uv`, the same steps are available as `make setup`, `make bench-dry-run`, `make bench`, `make dashboard`, and `make ab-studio`.
+On Linux/macOS with `make` and `uv`, the same steps are available as `make setup`, `make test`, `make bench-dry-run`, `make bench`, and `make dashboard`.
 
 ## Key external references
 

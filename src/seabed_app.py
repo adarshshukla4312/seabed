@@ -1,19 +1,17 @@
 """Seabed — Real-Time Voice & Visual HUD Desktop Agent for Windows.
 
 Unified dual-channel semantic OS architecture (zero regexes, zero hardcoded app/hotkey/site tables):
-  - Continuous background FrameSlot (512x512 JPEG) + OSStateSlot (Windows UIAutomation tree)
+  - Continuous background FrameSlot (512x512 JPEG) + OSStateSlot (dual persistent COM STA Windows UIA)
   - VAD-onset speculative OSStateSlot refresh while the user is still speaking (0.0ms voice-clock obs)
-  - Warm keep-alive raw-PCM online STT (Groq Whisper if key set, else zero-key Google Web Speech en-IN)
-    with live Moonshine v2 partial preview captions on the floating HUD pill
+  - Near-field Silero ONNX VAD + Gemini Live streaming STT with 0.65 s parallel Groq Whisper Turbo tail hedge
+    and local faster-whisper offline fallback
+  - Local Smart Turn v3.2 prosody + Kinglet INT8 ONNX turn gate + 6.6 KB $0 local direct-dispatch safety head
   - ONE unified model-driven streaming planner (`GeneralPlanner`): streams compact DSL over semantic
     UI elements (`C #<id>`, `T`, `K`, `S`, `L`, `W`, `DONE`) with automatic `LOOK` vision escalation
-  - Optional native Gemini Live 1 / Duplex 1 streaming AV backend when GEMINI_API_KEY is configured
 
 Usage:
-  .venv\\Scripts\\python.exe -m src.seabed_app                   # live voice + HUD (zero-key online STT en-IN!)
-  .venv\\Scripts\\python.exe -m src.seabed_app --dry-run         # preview HUD graphics & plans without clicking
-  .venv\\Scripts\\python.exe -m src.seabed_app --gemini-live     # Gemini Live 1 streaming AV (when GEMINI_API_KEY set)
-  .venv\\Scripts\\python.exe -m src.seabed_app --stt groq        # Groq Whisper Turbo (~200ms, when GROQ_API_KEY set)
+  .venv\\Scripts\\python.exe -m src.seabed_app --stt gemini-live --turn-gate auto
+  .venv\\Scripts\\python.exe -m src.seabed_app --dry-run --stt gemini-live
 """
 
 from __future__ import annotations
@@ -2249,16 +2247,16 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--bargein-ms", type=int, default=192, help="Sustained speech (ms) required to barge into active command")
     p.add_argument("--echo-guard-ms", type=int, default=220, help="Post-action cooldown (ms) suppressing launch/click echo")
     p.add_argument("--no-silero", action="store_true", help="Disable Silero ONNX neural VAD scorer (use spectral EnergyVAD only)")
-    p.add_argument("--no-local-preview", action="store_true", help="Disable parallel local Moonshine streaming drafts alongside cloud STT")
+    p.add_argument("--no-local-preview", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--no-smart-turn", action="store_true", help="Disable local Smart Turn v3.2 ONNX acoustic prosody silence tuning")
-    p.add_argument("--no-direct-dispatch", action="store_true", help="Disable Phase 3 local direct-dispatch fast-path ($0 LLM)")
+    p.add_argument("--no-direct-dispatch", action="store_true", help="Disable local direct-dispatch fast-path ($0 LLM)")
     p.add_argument("--turn-gate", choices=["auto", "kinglet", "drex", "gemini", "off"], default="auto", help="End-of-turn gate: local Kinglet INT8 ONNX + cloud TurnClassifier fallback (default: auto)")
-    p.add_argument("--turn-provider", choices=["auto", "drex", "gemini"], default="auto", help="TurnClassifier cloud backend (default: auto prefers drex when NACE_API_KEY is set)")
-    p.add_argument("--turn-model", default="", help="Override TurnClassifier model (default: drex-latest for drex, gemini-decision-1 for gemini)")
-    p.add_argument("--record-audio", action="store_true", help="Deprecated no-op (audio recording is now ON by default)")
+    p.add_argument("--turn-provider", choices=["auto", "drex", "gemini"], default="auto", help="Cloud TurnClassifier backend (default: gemini via TURN_CLASSIFIER_PROVIDER)")
+    p.add_argument("--turn-model", default="", help="Override TurnClassifier model (default: gemini-decision-2 via .env)")
+    p.add_argument("--record-audio", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--no-record-audio", action="store_true", help="Disable saving 16kHz PCM16 mic clips + manifest.jsonl")
-    p.add_argument("--speculate", action="store_true", help="Enable opt-in Moonshine speculative LLM pre-dispatch")
-    p.add_argument("--no-speculate", action="store_true", help="Deprecated no-op (speculation is now opt-in via --speculate)")
+    p.add_argument("--speculate", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--no-speculate", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--log-dir", default="results/desktop_sessions", help="Directory for per-phase JSONL session logs")
     p.add_argument("--mic-device", type=int, default=-1)
     p.add_argument("--provider", default="", help="Override CUA_PROVIDER from .env")
