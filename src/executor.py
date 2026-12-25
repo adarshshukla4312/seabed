@@ -31,6 +31,7 @@ class ExecutionResult:
     screen_y: int = 0
     error: str = ""
     status: ActionStatus | str = ""
+    exec_via: str = ""
 
     def __post_init__(self) -> None:
         if not self.status:
@@ -173,9 +174,23 @@ class Win32Executor:
         self.app_index = app_index
         self.on_action_visual = on_action_visual
         self._pending_rect: tuple[int, int, int, int] | None = None
+        self._pending_target_runtime_id: tuple[int, ...] = ()
+        self._pending_target_hwnd: int = 0
+        self._pointer_before_cb: Any | None = None
+        self._pointer_after_cb: Any | None = None
 
     def set_next_highlight_rect(self, rect: tuple[int, int, int, int] | None) -> None:
         self._pending_rect = rect
+
+    def set_next_target_element(self, element: Any | None, hwnd: int = 0) -> None:
+        rt = getattr(element, "runtime_id", ()) if element is not None else ()
+        self._pending_target_runtime_id = tuple(rt) if rt else ()
+        self._pending_target_hwnd = int(hwnd or 0)
+
+    def set_pointer_guard(self, before_cb: Any | None, after_cb: Any | None) -> None:
+        """Optional callbacks run ONLY if execution falls back to physical pointer SendInput."""
+        self._pointer_before_cb = before_cb
+        self._pointer_after_cb = after_cb
 
     def _send_vk(self, vk: int, key_up: bool = False) -> None:
         import ctypes
@@ -310,28 +325,79 @@ class Win32Executor:
         if action.kind in ("click", "double_click", "right_click"):
             px, py = map_norm_to_screen(action.x, action.y, win_rect)
             rect = self._pending_rect
+            rt_id = self._pending_target_runtime_id
+            target_hwnd = self._pending_target_hwnd
+            before_cb = self._pointer_before_cb
+            after_cb = self._pointer_after_cb
             self._pending_rect = None
+            self._pending_target_runtime_id = ()
+            self._pending_target_hwnd = 0
+            self._pointer_before_cb = None
+            self._pointer_after_cb = None
             if self.on_action_visual is not None:
                 try:
                     self.on_action_visual(action.kind, (px, py), rect, action.label)
                 except Exception:
                     pass
-            user32.SetCursorPos(px, py)
-            if action.kind == "click":
-                user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
-                user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
-            elif action.kind == "double_click":
-                for _ in range(2):
-                    user32.mouse_event(0x0002, 0, 0, 0, 0)
-                    user32.mouse_event(0x0004, 0, 0, 0, 0)
-                    await asyncio.sleep(0.03)
-            else:
-                user32.mouse_event(0x0008, 0, 0, 0, 0)  # RIGHTDOWN
-                user32.mouse_event(0x0010, 0, 0, 0, 0)  # RIGHTUP
-            return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py)
+            # UIA Pattern-First click: immune to cursor movement, HUD occlusion, and DPI drift.
+            if action.kind == "click" and rt_id and target_hwnd:
+                try:
+                    from src.os_state import try_uia_click_pattern
+
+                    p_ok, p_via, _p_err = await asyncio.to_thread(try_uia_click_pattern, rt_id, target_hwnd)
+                    if p_ok:
+                        return ExecutionResult(
+                            ok=True,
+                            exec_ms=_ms_since(t0),
+                            screen_x=px,
+                            screen_y=py,
+                            exec_via=p_via,
+                        )
+                except Exception:
+                    pass
+            did_before = False
+            try:
+                if before_cb is not None:
+                    did_before = bool(before_cb())
+                    if did_before:
+                        await asyncio.sleep(0.035)
+                user32.SetCursorPos(px, py)
+                if action.kind == "click":
+                    user32.mouse_event(0x0002, 0, 0, 0, 0)  # LEFTDOWN
+                    user32.mouse_event(0x0004, 0, 0, 0, 0)  # LEFTUP
+                elif action.kind == "double_click":
+                    for _ in range(2):
+                        user32.mouse_event(0x0002, 0, 0, 0, 0)
+                        user32.mouse_event(0x0004, 0, 0, 0, 0)
+                        await asyncio.sleep(0.03)
+                else:
+                    user32.mouse_event(0x0008, 0, 0, 0, 0)  # RIGHTDOWN
+                    user32.mouse_event(0x0010, 0, 0, 0, 0)  # RIGHTUP
+            finally:
+                if did_before and after_cb is not None:
+                    try:
+                        after_cb()
+                    except Exception:
+                        pass
+            return ExecutionResult(ok=True, exec_ms=_ms_since(t0), screen_x=px, screen_y=py, exec_via="send_input")
 
         if action.kind == "type":
             txt = action.text
+            target_hwnd = self._pending_target_hwnd
+            self._pending_target_runtime_id = ()
+            self._pending_target_hwnd = 0
+            self._pointer_before_cb = None
+            self._pointer_after_cb = None
+            # Try self-verifying UIA ValuePattern on native single-line Edit/ComboBox first.
+            if txt and "\n" not in txt:
+                try:
+                    from src.os_state import try_uia_set_value
+
+                    v_ok, v_via, _v_err = await asyncio.to_thread(try_uia_set_value, txt, target_hwnd)
+                    if v_ok:
+                        return ExecutionResult(ok=True, exec_ms=_ms_since(t0), exec_via=v_via)
+                except Exception:
+                    pass
             pasted = False
             if len(txt) >= 12 or "\n" in txt:
                 try:
@@ -340,7 +406,11 @@ class Win32Executor:
                     pasted = False
             if not pasted:
                 await self._type_unicode_paced(txt, delay_s=0.008)
-            return ExecutionResult(ok=True, exec_ms=_ms_since(t0))
+            return ExecutionResult(
+                ok=True,
+                exec_ms=_ms_since(t0),
+                exec_via="clipboard_paste" if pasted else "unicode_paced",
+            )
 
         if action.kind == "key":
             parts = [p.strip() for p in action.key.split("+") if p.strip()]

@@ -209,7 +209,11 @@ def format_review(log_dir: Path, session_id: str) -> str:
             for st in cst:
                 raw_1 = " | ".join(ln.strip() for ln in str(st.get("raw_output") or "").splitlines() if ln.strip())[:100]
                 tool_1 = " ".join(str(st.get("tool_notes") or "").split())[:90]
-                sf = [k for k, v in (st.get("flags") or {}).items() if v]
+                sf = [
+                    f"{k}={v}" if isinstance(v, str) else k
+                    for k, v in (st.get("flags") or {}).items()
+                    if v
+                ]
                 asts = [s for s in (st.get("action_statuses") or []) if s and s != "done"]
                 lines.append(
                     f"    step {st.get('step_idx')}.{st.get('phase')}: {st.get('provider')}/{st.get('model')} "

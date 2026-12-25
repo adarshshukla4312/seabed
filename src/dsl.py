@@ -281,6 +281,14 @@ class LineParser:
                     self._last_payload_kind = ""
                     out.append(ParsedAction(kind="done", raw="DONE"))
                 return
+            if act.kind == "say":
+                body, glued_done = _split_glued_done(act.text)
+                self._last_payload_kind = ""
+                if body:
+                    out.append(dataclasses.replace(act, text=body))
+                if glued_done:
+                    out.append(ParsedAction(kind="done", raw="DONE"))
+                return
             self._last_payload_kind = ""
             out.append(act)
             if inline_ctrl:

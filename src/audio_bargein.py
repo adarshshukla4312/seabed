@@ -373,9 +373,9 @@ class EnergyVADGate:
         return rms, sb_rms, sb_ratio, hf_ratio, sb_flat, zcr, crest
 
     def thresholds(self) -> tuple[float, float, float]:
-        # Mild speaker-relative onset floor (capped at 0.014) rejects faint 0.004-0.006 background chatter
-        # once real commands (typically 0.035-0.085) calibrate the speaker EMA.
-        sp_floor = min(0.014, self._speech_rms_ema * 0.25) if self._speech_rms_ema > 0.0 else 0.0
+        # Mild speaker-relative onset floor (capped at 0.015) rejects faint 0.003-0.010 background chatter
+        # once real commands (typically 0.030-0.085) calibrate the speaker EMA.
+        sp_floor = min(0.015, self._speech_rms_ema * 0.28) if self._speech_rms_ema > 0.0 else 0.0
         start_thresh = max(self.min_threshold, self._noise_floor * 4.0, sp_floor)
         # Keep threshold tracks start_thresh so distant room voices cannot hold the gate open after user finishes.
         keep_thresh = max(self.min_threshold * 0.65, self._noise_floor * 2.4, start_thresh * 0.55)
@@ -446,9 +446,20 @@ class EnergyVADGate:
         sb_flat = float(m.get("median_sb_flat", 1.0) or 1.0)
         sil_max = float(m.get("silero_max_prob", 0.0) or 0.0)
         sil_voiced = int(m.get("silero_voiced_chunks", 0) or 0)
-        # When Silero ONNX confirms real human speech across >=8 frames (~256ms), trust it over
-        # brittle RMS/spectral-ratio floors so low-gain commands aren't dropped before STT.
-        if sil_max >= 0.85 and sil_voiced >= 8 and self.last_utterance_dur_ms >= self.min_speech_ms:
+        # When Silero ONNX confirms real human speech across >=8 frames (~256ms), require near-field
+        # proximity relative to noise floor & calibrated speaker EMA so distant room voices are rejected
+        # while low-gain headsets (before EMA warms up) still pass cleanly.
+        ema = float(m.get("speech_rms_ema", 0.0) or 0.0)
+        if ema > 0.0:
+            ema_floor = min(0.018, ema * 0.50)
+            sil_near_floor = max(start_th, noise_fl * 4.0, ema_floor)
+            near_field_ok = (mean_sb >= sil_near_floor) or (
+                max_sb >= max(0.040, ema * 1.15) and mean_sb >= max(self.min_threshold, noise_fl * 3.0)
+            )
+        else:
+            sil_near_floor = max(start_th, noise_fl * 4.0)
+            near_field_ok = mean_sb >= sil_near_floor or max_sb >= 0.040
+        if sil_max >= 0.85 and sil_voiced >= 8 and self.last_utterance_dur_ms >= self.min_speech_ms and near_field_ok:
             return True
         # Allow sustained multi-word speech sitting cleanly above the room noise floor even at lower mic gain.
         sustained_clear_speech = (
@@ -517,9 +528,13 @@ class EnergyVADGate:
         sil_prob = self._silero.score(chunk_f32) if self._silero is not None else -1.0
         guard_active = (not self.in_speech) and self.in_echo_guard(now_ns)
         if sil_prob >= 0.0:
-            # Hybrid neural VAD + floor check: catches low-gain speech while ignoring silent hiss & non-speech clicks.
-            onset_active = (not guard_active) and sil_prob >= 0.50 and sb_rms >= max(self._noise_floor * 2.5, 0.0018)
-            keep_active = sil_prob >= 0.35 and sb_rms >= max(self._noise_floor * 1.8, 0.0012)
+            # Hybrid neural VAD + near-field energy gate: honors --vad-threshold, speaker-relative
+            # start/keep floors, and self_speaking TTS gating so distant room voices neither trigger
+            # phantom turns nor stretch real command tails to 10+ seconds.
+            sil_onset_floor = max(eff_start_thresh, self._noise_floor * 3.0)
+            sil_keep_floor = max(keep_thresh, self._noise_floor * 2.0)
+            onset_active = (not guard_active) and sil_prob >= 0.50 and sb_rms >= sil_onset_floor
+            keep_active = sil_prob >= 0.35 and sb_rms >= sil_keep_floor
             bargein_active = sil_prob >= 0.65 and sb_rms >= bargein_thresh
         else:
             onset_active = (not guard_active) and (sb_rms >= eff_start_thresh) and onset_spec_ok
@@ -1429,6 +1444,8 @@ class GeminiLiveSTT:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            self._in_turn = False
+            self._session = None
             for fut in list(self._turn_futures.values()):
                 if not fut.done():
                     fut.set_exception(exc)
@@ -1766,11 +1783,13 @@ class GroqWhisperSTT:
                 no_speech = float(segs[0].get("no_speech_prob", 0.0) or 0.0)
                 avg_lp = float(segs[0].get("avg_logprob", 0.0) or 0.0)
                 self.last_confidence = {"no_speech_prob": round(no_speech, 3), "avg_logprob": round(avg_lp, 3)}
-                # General acoustic confidence gate: drop pure-noise/quiet Whisper hallucinations,
-                # while keeping loud clear speech that contains rare proper nouns/brands (e.g. no_speech~0.01).
+                # General acoustic confidence gate: drop pure-noise/quiet Whisper hallucinations
+                # (e.g. distant room chatter producing low avg_logprob at low RMS), while preserving
+                # loud clear speech that contains rare proper nouns/brands (e.g. no_speech~0.01).
                 low_conf_noise = (
                     avg_lp < -1.6
-                    or (avg_lp < -1.0 and (no_speech > 0.25 or clip_rms < 0.015))
+                    or (avg_lp < -0.95 and (no_speech > 0.25 or clip_rms < 0.020))
+                    or (avg_lp < -0.60 and clip_rms < 0.010)
                     or (no_speech > 0.60 and avg_lp < -0.60)
                 )
                 if low_conf_noise:

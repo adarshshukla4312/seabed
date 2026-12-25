@@ -62,6 +62,63 @@ from src.seabed_hud import SeabedHUD
 from src.session_logger import PhaseTrace, SessionPhaseLogger, TurnDecisionTrace
 from src.turn_classifier import TurnClassifier, create_turn_classifier
 from src.kinglet_gate import KingletGateONNX, normalize_gate_query
+from src.direct_dispatch import DirectDispatchDecision, DirectDispatchPolicy
+from src.smart_turn import SmartTurnONNX
+
+
+def spec_eot_matches(draft_tx: str, final_tx: str, min_jaccard: float = 0.75) -> bool:
+    """Return True when an in-flight speculative EOT decision on `draft_tx` is safe to reuse for `final_tx`.
+
+    Matches on exact normalized text, OR when both utterances have >= 2 words, share the exact same
+    trailing word (critical for EOT completeness), and achieve Jaccard token overlap >= min_jaccard.
+    """
+    a = normalize_gate_query(draft_tx)
+    b = normalize_gate_query(final_tx)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    ta = [w.strip(".,!?;:\"'()") for w in a.lower().split() if w.strip(".,!?;:\"'()")]
+    tb = [w.strip(".,!?;:\"'()") for w in b.lower().split() if w.strip(".,!?;:\"'()")]
+    if len(ta) < 2 or len(tb) < 2:
+        return False
+    if ta[-1] != tb[-1]:
+        return False
+    sa, sb = set(ta), set(tb)
+    union = sa | sb
+    return bool(union and (len(sa & sb) / len(union)) >= min_jaccard)
+
+
+_LIVE_HEDGE_DELAY_S = 0.65
+_LIVE_HEDGE_TIMEOUT_S = 1.40
+
+
+def compute_fused_silence_chunks(
+    base_chunks: int,
+    kinglet_res: Any,
+    smart_turn_prob: float | None,
+) -> int | None:
+    """Fuse local acoustic prosody (Smart Turn v3.2) with semantic turn gate (Kinglet).
+
+    High-confidence acoustic completion (>= 0.90) prevents frozen macOS Kinglet false-holds
+    from stretching crisp Windows commands to 640 ms, while uncertain prosody (< 0.90) still
+    honors Kinglet holds and low acoustic completion (< 0.35) stretches silence for mid-clause pauses.
+    """
+    k_ny = float(getattr(kinglet_res, "not_yet_prob", -1.0)) if kinglet_res is not None else -1.0
+    if smart_turn_prob is not None:
+        p = float(smart_turn_prob)
+        if p >= 0.95 and (k_ny < 0.0 or k_ny <= 0.18):
+            return max(7, int(round(224.0 / 32.0)))
+        if p >= 0.90:
+            return None
+        if p < 0.35:
+            return min(24, base_chunks + 6)
+    if kinglet_res is not None:
+        if k_ny >= 0.70:
+            return min(24, base_chunks + 5)
+        if kinglet_res.is_safe_short_silence(prob_thresh=0.85, ny_thresh=0.05):
+            return max(6, int(round(256.0 / 32.0)))
+    return None
 
 
 def _compute_waveform_bars(chunk_16k: np.ndarray, n_bars: int = 18) -> list[float]:
@@ -149,6 +206,8 @@ class SeabedController:
         )
         self._turn_gate_mode = tg_mode
         self._kinglet_gate = KingletGateONNX()
+        self._direct_dispatch = DirectDispatchPolicy()
+        self._smart_turn = SmartTurnONNX()
         self._open_windows_cache: list[tuple[int, str, str]] = []
         self._open_windows_cache_at: float = 0.0
         self._last_live_interim: str = ""
@@ -287,21 +346,45 @@ class SeabedController:
             self.hud.set_transcript(text, "HEARING")
 
     def _rank_elements_for_prompt(self, query: str, snap: Any, top_k: int = 12) -> list[int]:
-        """Shortlist live UIA elements with the pre-warmed Kinglet INT8 gate (~1ms CPU)."""
+        """Shortlist live UIA elements with Kinglet while preserving ordered TabItem siblings intact."""
         if not self._kinglet_gate.available:
             return []
         g_elems = list(getattr(snap, "elements", None) or [])
         if len(g_elems) <= top_k:
             return []
+        tabs = [el for el in g_elems if getattr(el, "control_type", "") == "TabItem"]
+        kept_tab_ids: list[int] = []
+        if tabs:
+            if len(tabs) <= 10:
+                kept_tab_ids = [el.idx for el in tabs]
+            else:
+                sel = [el for el in tabs if getattr(el, "is_selected", False)]
+                sub = list(tabs[: max(1, 9 - len(sel))])
+                for s in sel:
+                    if s not in sub:
+                        sub.append(s)
+                if tabs[-1] not in sub:
+                    sub.append(tabs[-1])
+                sub.sort(key=lambda e: getattr(e, "cx", 0))
+                kept_tab_ids = [el.idx for el in sub]
+        non_tab_elems = [el for el in g_elems if getattr(el, "control_type", "") != "TabItem"]
         g_title = str(getattr(snap, "win_title", "") or "")
-        g_key = f"rank|{getattr(snap, 'hwnd', 0)}|{g_title}|{len(g_elems)}"
-        cands = KingletGateONNX.build_candidates(g_elems, [], win_title=g_title, include_system=False)
-        if not cands:
-            return []
-        res = self._kinglet_gate.score(query, cands, cache_key=g_key, top_k=top_k)
-        if res is None:
-            return []
-        return [c.element_id for c, _p in res.shortlist if c.element_id > 0]
+        g_key = f"rank|{getattr(snap, 'hwnd', 0)}|{g_title}|{len(non_tab_elems)}"
+        cands = KingletGateONNX.build_candidates(non_tab_elems, [], win_title=g_title, include_system=False)
+        ranked_non_tab: list[int] = []
+        if cands:
+            res = self._kinglet_gate.score(query, cands, cache_key=g_key, top_k=top_k)
+            if res is not None:
+                ranked_non_tab = [c.element_id for c, _p in res.shortlist if c.element_id > 0]
+        # Preserve up to 2 Edit/ComboBox inputs alongside tabs + top ranked controls.
+        input_ids = [el.idx for el in non_tab_elems if getattr(el, "control_type", "") in ("Edit", "ComboBox")][:2]
+        out: list[int] = []
+        seen: set[int] = set()
+        for eid in kept_tab_ids + input_ids + ranked_non_tab:
+            if eid > 0 and eid not in seen:
+                seen.add(eid)
+                out.append(eid)
+        return out
 
     def _should_bypass_eot_for_pending_question(self, text: str) -> bool:
         """Bypass EOT only for crisp 1-2 word replies ('Yes', 'No', 'Cancel') to a pending ASK card."""
@@ -388,12 +471,16 @@ class SeabedController:
         self._kinglet_gate.prewarm(g_key, g_cands)
 
     async def _background_observer(self, stop_ev: asyncio.Event) -> None:
-        """Continuously refresh OSStateSlot, pre-embed Kinglet gate vectors, and keep Live STT warm."""
+        """Event-driven observer: refreshes OSStateSlot on WinEventHook focus/title updates and keeps Live STT warm."""
         last_uia_refresh = 0.0
         last_stt_check = 0.0
+        ev_seq = self.os_slot.event_seq() if hasattr(self.os_slot, "event_seq") else 0
         while not stop_ev.is_set():
             t0 = time.monotonic()
-            if self.os_slot.foreground_hwnd_changed() or (t0 - last_uia_refresh) >= 1.5:
+            new_seq = self.os_slot.event_seq() if hasattr(self.os_slot, "event_seq") else ev_seq
+            event_fired = new_seq > ev_seq
+            ev_seq = new_seq
+            if event_fired or self.os_slot.foreground_hwnd_changed() or (t0 - last_uia_refresh) >= 1.5:
                 last_uia_refresh = t0
                 try:
                     snap = await self.os_slot.refresh(self.hud.get_own_pids())
@@ -413,13 +500,33 @@ class SeabedController:
                         await self._live_stt.connect()
                 except Exception:
                     pass
-            await asyncio.sleep(0.15)
+            has_ev = bool(hasattr(self.os_slot, "has_event_monitor") and self.os_slot.has_event_monitor() is True)
+            wait_s = 1.5 if has_ev else 0.15
+            if has_ev and hasattr(self.os_slot, "wait_for_change"):
+                ev_seq, _kind, _h = await self.os_slot.wait_for_change(
+                    ev_seq, timeout_s=wait_s, skip_pids=self.hud.get_own_pids()
+                )
+            else:
+                await asyncio.sleep(wait_s)
 
     async def _init_optional_preview_stt(self) -> None:
-        """Warm streaming/online STT socket (and Moonshine preview captions only when not using Live STT)."""
+        """Warm streaming/online STT, ONNX gates, Moonshine drafts, and failover LLM pools concurrently."""
         gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         groq_key = os.environ.get("GROQ_API_KEY", "").strip()
-        if self._turn_clf.can_call():
+
+        async def _warm_failover() -> None:
+            if not hasattr(self.planner, "prewarm_failover_clients"):
+                return
+            try:
+                warmed = await self.planner.prewarm_failover_clients(max_text=1, max_vision=1)
+                if warmed:
+                    print(f"[PLANNER] Pre-warmed {warmed} failover HTTP pool(s)")
+            except Exception as exc:
+                print(f"[PLANNER] Failover warmup warning ({exc})")
+
+        async def _warm_turn_clf() -> None:
+            if not self._turn_clf.can_call():
+                return
             try:
                 await self._turn_clf.start()
                 pw_ms = await self._turn_clf.prewarm()
@@ -430,14 +537,37 @@ class SeabedController:
                 )
             except Exception as exc:
                 print(f"[TURN] TurnClassifier warmup warning ({exc})")
-        if self._turn_gate_mode in ("auto", "kinglet"):
+
+        async def _warm_kinglet() -> None:
+            if self._turn_gate_mode not in ("auto", "kinglet"):
+                return
             try:
                 ok = await asyncio.to_thread(self._kinglet_gate.load)
                 if ok:
                     print(f"[GATE] KingletGateONNX ({self._kinglet_gate.model_path.name}) ready in {self._kinglet_gate.load_ms:.0f}ms")
+                    if not bool(getattr(self.args, "no_direct_dispatch", False)):
+                        dd_ok = await asyncio.to_thread(self._direct_dispatch.load)
+                        if dd_ok:
+                            print(
+                                f"[GATE] DirectDispatchPolicy ready in {self._direct_dispatch.load_ms:.1f}ms "
+                                f"(th={self._direct_dispatch.threshold:.2f}, $0 LLM local fast-path)"
+                            )
             except Exception as exc:
                 print(f"[GATE] KingletGateONNX warmup warning ({exc})")
-        if self._use_gemini_live_stt():
+
+        async def _warm_smart_turn() -> None:
+            if self._turn_gate_mode == "off" or bool(getattr(self.args, "no_smart_turn", False)):
+                return
+            try:
+                st_ok = await asyncio.to_thread(self._smart_turn.load)
+                if st_ok:
+                    print(f"[GATE] SmartTurnONNX ({self._smart_turn.model_path.name}) ready in {self._smart_turn.load_ms:.0f}ms")
+            except Exception as exc:
+                print(f"[GATE] SmartTurnONNX warmup warning ({exc})")
+
+        async def _warm_live_stt() -> None:
+            if not self._use_gemini_live_stt():
+                return
             try:
                 if self._live_stt is None or self._live_stt.api_key != gemini_key:
                     self._live_stt = GeminiLiveSTT(api_key=gemini_key, on_interim=self._on_live_interim)
@@ -446,48 +576,81 @@ class SeabedController:
                 print(f"[STT] GeminiLiveSTT ready in {self._live_stt.connect_ms:.0f}ms")
             except Exception as exc:
                 print(f"[STT] GeminiLiveSTT warmup warning ({exc}); will retry on speech onset")
-            # Warm REST fallback too (lightweight keep-alive socket) in case Live WS drops mid-turn.
-            try:
-                if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
-                    self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
-                self._gemini_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
-                await asyncio.to_thread(self._gemini_stt.load)
-            except Exception:
-                pass
-            return
-        if self.stt_mode == "gemini" or (self.stt_mode == "auto" and gemini_key):
-            try:
-                if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
-                    self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
-                self._gemini_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
-                await asyncio.to_thread(self._gemini_stt.load)
-            except Exception:
-                pass
-        elif self.stt_mode == "groq" or (self.stt_mode == "auto" and groq_key):
-            try:
-                if self._groq_stt is None or self._groq_stt.api_key != groq_key:
-                    self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
-                self._groq_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
-                await asyncio.to_thread(self._groq_stt.load)
-            except Exception:
-                pass
-        elif self.stt_mode in ("auto", "google"):
-            try:
-                await asyncio.to_thread(self._google_stt.load)
-            except Exception:
-                pass
-        if self.stt_mode == "whisper":
-            return
-        try:
-            m = MoonshineStreamingSTT(arch="small")
-            await asyncio.to_thread(m.load)
-            self._moon_preview = m
-            self._preview_worker = AsyncMoonshinePreview(m)
-        except Exception:
-            self._moon_preview = None
-            self._preview_worker = None
 
-    async def _finalize_stt(self, audio_16k: np.ndarray) -> tuple[str, float, str]:
+        async def _warm_cloud_rest_stt() -> None:
+            if self._use_gemini_live_stt():
+                # Warm fast Groq Whisper Turbo (~200-400 ms) for parallel tail-hedging on Live WS stalls.
+                if groq_key:
+                    try:
+                        if self._groq_stt is None or self._groq_stt.api_key != groq_key:
+                            self._groq_stt = GroqWhisperSTT(
+                                api_key=groq_key,
+                                language=self.lang,
+                                model="whisper-large-v3-turbo",
+                            )
+                        self._groq_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                        await asyncio.to_thread(self._groq_stt.load)
+                    except Exception:
+                        pass
+                try:
+                    if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
+                        self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
+                    self._gemini_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                    await asyncio.to_thread(self._gemini_stt.load)
+                except Exception:
+                    pass
+            elif self.stt_mode == "gemini" or (self.stt_mode == "auto" and gemini_key):
+                try:
+                    if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
+                        self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
+                    self._gemini_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                    await asyncio.to_thread(self._gemini_stt.load)
+                except Exception:
+                    pass
+            elif self.stt_mode == "groq" or (self.stt_mode == "auto" and groq_key):
+                try:
+                    if self._groq_stt is None or self._groq_stt.api_key != groq_key:
+                        self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
+                    self._groq_stt.set_context_prompt(self.app_index.installed_names(max_items=36))
+                    await asyncio.to_thread(self._groq_stt.load)
+                except Exception:
+                    pass
+            elif self.stt_mode in ("auto", "google"):
+                try:
+                    await asyncio.to_thread(self._google_stt.load)
+                except Exception:
+                    pass
+
+        async def _warm_moonshine() -> None:
+            # Do not burn 356 MiB RAM / CPU running Moonshine drafts on live cloud STT turns:
+            # real-world Indian-English testing showed 0.344 proxy WER and misheard app names.
+            # Only load Moonshine if the user explicitly opts in via --stt moonshine or --speculate.
+            if self.stt_mode != "moonshine" and not bool(getattr(self.args, "speculate", False)):
+                return
+            if bool(getattr(self.args, "no_local_preview", False)):
+                return
+            try:
+                m = MoonshineStreamingSTT(arch="small")
+                await asyncio.to_thread(m.load)
+                self._moon_preview = m
+                self._preview_worker = AsyncMoonshinePreview(m)
+                print("[STT] Opt-in local Moonshine preview ready")
+            except Exception:
+                self._moon_preview = None
+                self._preview_worker = None
+
+        await asyncio.gather(
+            _warm_live_stt(),
+            _warm_kinglet(),
+            _warm_smart_turn(),
+            _warm_turn_clf(),
+            _warm_failover(),
+            _warm_cloud_rest_stt(),
+            _warm_moonshine(),
+            return_exceptions=True,
+        )
+
+    async def _finalize_stt(self, audio_16k: np.ndarray, *, prefer_groq: bool = False) -> tuple[str, float, str]:
         """Finalize speech utterance via warm keep-alive cloud STT with clean offline fallback."""
         self._last_stt_conf = {}
         mode = self.stt_mode
@@ -501,7 +664,31 @@ class SeabedController:
         )
         app_names = self.app_index.installed_names(max_items=36)
         win_title_ctx = snap_ctx.win_title if snap_ctx is not None else ""
-        if mode in ("gemini", "gemini-live") or (mode == "auto" and gemini_key):
+
+        async def _try_groq() -> tuple[str, float, str] | None:
+            if not groq_key:
+                return None
+            try:
+                want_model = "whisper-large-v3-turbo" if prefer_groq else "whisper-large-v3"
+                if self._groq_stt is None or self._groq_stt.api_key != groq_key:
+                    self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang, model=want_model)
+                elif prefer_groq and self._groq_stt.model != want_model:
+                    self._groq_stt.model = want_model
+                self._groq_stt.set_context_prompt(
+                    app_names,
+                    active_window_title=win_title_ctx,
+                    ui_labels=ui_lbls,
+                )
+                tx, ms = await asyncio.to_thread(self._groq_stt.transcribe, audio_16k)
+                self._last_stt_conf = dict(self._groq_stt.last_confidence or {})
+                return tx, ms, f"groq:{self._groq_stt.last_model_used}"
+            except Exception as exc:
+                print(f"[STT] Groq failed ({exc}), falling back...")
+                return None
+
+        async def _try_gemini() -> tuple[str, float, str] | None:
+            if not gemini_key:
+                return None
             try:
                 if self._gemini_stt is None or self._gemini_stt.api_key != gemini_key:
                     self._gemini_stt = GeminiTranscribeSTT(api_key=gemini_key, language=self.lang)
@@ -515,21 +702,26 @@ class SeabedController:
                 return tx, ms, f"gemini:{self._gemini_stt.last_model_used}"
             except Exception as exc:
                 print(f"[STT] Gemini Transcribe failed ({exc}), falling back...")
+                return None
 
-        if mode == "groq" or (mode == "auto" and groq_key):
-            try:
-                if self._groq_stt is None or self._groq_stt.api_key != groq_key:
-                    self._groq_stt = GroqWhisperSTT(api_key=groq_key, language=self.lang)
-                self._groq_stt.set_context_prompt(
-                    app_names,
-                    active_window_title=win_title_ctx,
-                    ui_labels=ui_lbls,
-                )
-                tx, ms = await asyncio.to_thread(self._groq_stt.transcribe, audio_16k)
-                self._last_stt_conf = dict(self._groq_stt.last_confidence or {})
-                return tx, ms, f"groq:{self._groq_stt.last_model_used}"
-            except Exception as exc:
-                print(f"[STT] Groq failed ({exc}), falling back to local Whisper...")
+        if prefer_groq:
+            got_g = await _try_groq()
+            if got_g is not None:
+                return got_g
+            got_m = await _try_gemini()
+            if got_m is not None:
+                return got_m
+        elif mode in ("gemini", "gemini-live") or (mode == "auto" and gemini_key):
+            got_m = await _try_gemini()
+            if got_m is not None:
+                return got_m
+            got_g = await _try_groq()
+            if got_g is not None:
+                return got_g
+        elif mode == "groq" or (mode == "auto" and groq_key):
+            got_g = await _try_groq()
+            if got_g is not None:
+                return got_g
 
         # Prefer local English-only faster-whisper (0 quota, ~450ms) over Google Web Speech.
         if mode in ("auto", "whisper", "groq", "gemini", "gemini-live"):
@@ -573,6 +765,248 @@ class SeabedController:
             self._whisper_fb = FasterWhisperSTT(model_size="base.en")
         tx, ms = await asyncio.to_thread(self._whisper_fb.transcribe, audio_16k)
         return tx, ms, "whisper"
+
+    async def _finish_live_stt_hedged(
+        self,
+        tid: int,
+        full_audio: np.ndarray,
+        moon_draft: str = "",
+        moon_ms: float = 0.0,
+    ) -> tuple[str, float, str]:
+        """Finish GeminiLiveSTT with parallel tail-hedging into Groq Whisper Turbo after _LIVE_HEDGE_DELAY_S.
+
+        Healthy turns (~90%, 175-650 ms) finish before the hedge delay and spend 0 Groq STT calls.
+        Stalled turns launch Groq Whisper Turbo in parallel at 0.65 s while keeping Live alive,
+        cutting tail wait from ~2.1-2.8 s down to ~0.95 s without dumping en-IN onto local Moonshine.
+        """
+        t_start_ns = time.perf_counter_ns()
+        live_timeout = _LIVE_HEDGE_TIMEOUT_S if os.environ.get("GROQ_API_KEY", "").strip() else 2.5
+
+        async def _close_live_quietly() -> None:
+            if self._live_stt is not None and hasattr(self._live_stt, "_close_session_only"):
+                try:
+                    await self._live_stt._close_session_only()
+                except Exception:
+                    pass
+
+        async def _fallback_cloud_or_moon() -> tuple[str, float, str]:
+            try:
+                return await asyncio.wait_for(self._finalize_stt(full_audio, prefer_groq=True), timeout=5.0)
+            except Exception as exc_r:
+                if moon_draft:
+                    self._last_stt_conf = {}
+                    print(f"[STT] All cloud STT failed ({type(exc_r).__name__}), using Moonshine ({moon_ms:.0f}ms): {moon_draft!r}")
+                    return moon_draft, moon_ms, "moonshine:offline_fallback"
+                return "", 0.0, "stt_failed"
+
+        if not tid or self._live_stt is None:
+            return await _fallback_cloud_or_moon()
+
+        live_task = asyncio.create_task(self._live_stt.finish_utterance(tid, timeout_s=live_timeout))
+        hedge_delay = min(_LIVE_HEDGE_DELAY_S, live_timeout)
+        done, _ = await asyncio.wait({live_task}, timeout=hedge_delay)
+        if live_task in done:
+            try:
+                tx, stt_ms = live_task.result()
+                self._last_stt_conf = {}
+                return tx, stt_ms, f"gemini-live:{self._live_stt.last_model_used}"
+            except asyncio.TimeoutError:
+                print(f"[STT] GeminiLiveSTT timed out (>{live_timeout:.2f}s), recovering via fast cloud STT...")
+            except Exception as exc:
+                print(f"[STT] GeminiLiveSTT error ({type(exc).__name__}: {exc}), recovering via fast cloud STT...")
+            return await _fallback_cloud_or_moon()
+
+        # Tail hedge: Gemini Live crossed _LIVE_HEDGE_DELAY_S -> race Groq Whisper Turbo in parallel!
+        hedge_task = asyncio.create_task(self._finalize_stt(full_audio, prefer_groq=True))
+        try:
+            done2, pending2 = await asyncio.wait(
+                {live_task, hedge_task},
+                timeout=5.0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if live_task in done2:
+                try:
+                    tx, stt_ms = live_task.result()
+                    if not hedge_task.done():
+                        hedge_task.cancel()
+                    self._last_stt_conf = {}
+                    return tx, stt_ms, f"gemini-live:{self._live_stt.last_model_used}"
+                except Exception:
+                    pass
+                # Live failed; await already-running hedge_task.
+                try:
+                    tx_h, _ms_h, eng_h = await asyncio.wait_for(hedge_task, timeout=4.5)
+                    tot_ms = round((time.perf_counter_ns() - t_start_ns) / 1_000_000.0, 2)
+                    return tx_h, tot_ms, eng_h
+                except Exception:
+                    pass
+            elif hedge_task in done2:
+                try:
+                    tx_h, _ms_h, eng_h = hedge_task.result()
+                    if not live_task.done():
+                        live_task.cancel()
+                        asyncio.create_task(_close_live_quietly())
+                    tot_ms = round((time.perf_counter_ns() - t_start_ns) / 1_000_000.0, 2)
+                    print(f"[STT/HEDGE] {eng_h} beat stalled Live WS in {tot_ms:.0f}ms")
+                    return tx_h, tot_ms, eng_h
+                except Exception:
+                    pass
+                # Hedge failed; await still-running live_task.
+                try:
+                    tx, stt_ms = await asyncio.wait_for(live_task, timeout=max(0.2, live_timeout))
+                    self._last_stt_conf = {}
+                    return tx, stt_ms, f"gemini-live:{self._live_stt.last_model_used}"
+                except Exception:
+                    pass
+            else:
+                for p in pending2:
+                    p.cancel()
+                asyncio.create_task(_close_live_quietly())
+        finally:
+            for t in (live_task, hedge_task):
+                if not t.done():
+                    t.cancel()
+
+        if moon_draft:
+            self._last_stt_conf = {}
+            print(f"[STT] All cloud STT failed/timed out, using Moonshine ({moon_ms:.0f}ms): {moon_draft!r}")
+            return moon_draft, moon_ms, "moonshine:offline_fallback"
+        return "", 0.0, "stt_failed"
+
+    async def _execute_local_direct_dispatch(
+        self,
+        decision: DirectDispatchDecision,
+        transcript: str,
+        cmd_idx: int,
+        *,
+        stt_ms: float,
+        stt_engine: str,
+        t_last_speech_ns: int,
+        t_vad_end_ns: int,
+        speech_dur_ms: float,
+        vad_endpoint_ms: float,
+        utt_mean_sb_rms: float,
+        stt_confidence: dict[str, float],
+        gate_ms: float,
+    ) -> bool:
+        """Execute a calibrated local OS intent in ~1-20 ms with $0 cloud LLM cost."""
+        t_e0 = time.perf_counter_ns()
+        outcome = "ok"
+        summary = ""
+        err = ""
+        snap_now = self.os_slot.get()
+        win_title = snap_now.win_title if snap_now is not None else ""
+        is_dry = bool(getattr(self.args, "dry_run", False))
+        if decision.action_kind == "quit":
+            outcome = "quit"
+            summary = "Goodbye"
+            if hasattr(self.planner, "clear_task_state"):
+                self.planner.clear_task_state()
+            self.hud.show_response("Closing Seabed.", kind="QUIT", duration_s=2.0)
+            self.speaker.speak("Goodbye.")
+            self.request_shutdown()
+            self.hud.close()
+        elif decision.action_kind == "stop":
+            outcome = "stopped"
+            summary = "Stopped"
+            if hasattr(self.planner, "clear_task_state"):
+                self.planner.clear_task_state()
+            self.hud.show_response("Stopped", kind="STOP", duration_s=2.5)
+        elif decision.action_kind == "app":
+            raw_t = decision.target
+            if is_dry:
+                summary = f"[DRY-RUN] Open {raw_t}"[:36]
+            else:
+                from pathlib import Path as _Path
+                import src.os_state as _os_state
+
+                focused = False
+                low_t = raw_t.lower()
+                list_fn = getattr(_os_state, "list_open_windows_with_exe", None)
+                focus_fn = getattr(_os_state, "focus_window_by_title", None)
+                if list_fn is not None and focus_fn is not None:
+                    try:
+                        open_wins = await asyncio.to_thread(list_fn, self.hud.get_own_pids(), 16)
+                        has_existing = any(
+                            (exe and _Path(exe).stem.lower() == low_t)
+                            or wt.lower() == low_t
+                            or wt.lower().endswith(f" - {low_t}")
+                            or low_t in wt.lower()
+                            for _hw, wt, exe in open_wins
+                        )
+                    except Exception:
+                        has_existing = False
+                    if has_existing:
+                        f_ok, matched, _f_err = await asyncio.to_thread(focus_fn, raw_t, self.hud.get_own_pids())
+                        if f_ok:
+                            focused = True
+                            summary = f"Focused {matched or raw_t}"[:36]
+                if not focused:
+                    l_ok, disp_name, l_err = await asyncio.to_thread(self.app_index.launch, raw_t)
+                    if not l_ok:
+                        err = l_err
+                        return False  # Fall through cleanly to GeneralPlanner on launch error
+                    summary = f"Opened {disp_name or raw_t}"[:36]
+            if hasattr(self.planner, "_record_turn_memory"):
+                self.planner._record_turn_memory(transcript, summary, win_title)
+            self.hud.show_response(summary, kind="ACT", duration_s=2.5)
+            self.hud.set_state("LISTENING", self._ready_badge())
+        else:
+            return False
+
+        sc = stt_confidence or {}
+        stt_nsp = float(sc.get("no_speech_prob", 0.0) or 0.0)
+        stt_alp = float(sc.get("avg_logprob", 0.0) or 0.0)
+        if self._vad is not None:
+            self._vad.mark_action_done()
+            if outcome in ("ok", "stopped") and utt_mean_sb_rms > 0.0 and (stt_alp == 0.0 or stt_alp >= -0.75):
+                self._vad.record_accepted_utterance(utt_mean_sb_rms)
+
+        t_e1 = time.perf_counter_ns()
+        exec_ms = round(max(0, t_e1 - t_e0) / 1_000_000.0, 3)
+        e2e_post_ms = round(max(0, t_e1 - t_vad_end_ns) / 1_000_000.0, 2)
+        e2e_spch_ms = round(max(0, t_e1 - t_last_speech_ns) / 1_000_000.0, 2)
+        self.logger.record(
+            PhaseTrace(
+                cmd_id=cmd_idx,
+                source="voice",
+                transcript=transcript,
+                stt_engine=stt_engine,
+                planner_mode="local_direct_dispatch",
+                stt_ms=round(stt_ms, 2),
+                vad_endpoint_ms=round(vad_endpoint_ms, 2),
+                speech_dur_ms=round(speech_dur_ms, 2),
+                obs_wait_ms=0.0,
+                prompt_build_ms=0.0,
+                llm_ttft_ms=0.0,
+                llm_first_cmd_ms=0.0,
+                llm_total_ms=0.0,
+                llm_after_stt_ms=0.0,
+                exec_ms=exec_ms,
+                e2e_post_vad_ms=e2e_post_ms,
+                e2e_from_speech_end_ms=e2e_spch_ms,
+                actions_executed=1,
+                provider="local",
+                model="kinglet_direct",
+                outcome=outcome,
+                summary=summary,
+                error=err,
+                cost_usd=0.0,
+                win_title=win_title,
+                steps_executed=1,
+                stt_no_speech_prob=stt_nsp,
+                stt_avg_logprob=stt_alp,
+                eot_choice="complete",
+                eot_conf=round(float(decision.head_prob), 4),
+                eot_ms=round(gate_ms + decision.latency_ms, 2),
+            )
+        )
+        print(
+            f"[LOCAL-DIRECT] {decision.head_class} ({decision.head_prob:.3f}, "
+            f"gate={decision.gate_choice}:{decision.gate_prob:.3f}, "
+            f"exec={exec_ms:.1f}ms, e2e={e2e_spch_ms:.0f}ms, $0 LLM) -> {summary!r}"
+        )
+        return True
 
     async def _dispatch_command(
         self,
@@ -778,6 +1212,10 @@ class SeabedController:
         except Exception as exc:
             print(f"[SEABED] Warmup warning: {exc}")
 
+        if hasattr(self.os_slot, "start_events"):
+            ev_ok = self.os_slot.start_events(self.hud.get_own_pids())
+            if ev_ok:
+                print("[OBS] Win32 SetWinEventHook bus active")
         bg_obs = BackgroundScreenObserver(self.agent, monitor_index=self.args.monitor, fps=self.args.fps)
         bg_obs.start()
         obs_task = asyncio.create_task(self._background_observer(stop_ev))
@@ -867,11 +1305,22 @@ class SeabedController:
                 last_partial = ""
                 spec_eot_task: asyncio.Task[tuple[str, float, float, dict[str, Any]]] | None = None
                 spec_eot_text = ""
+                smart_turn_task: asyncio.Task[Any] | None = None
+                smart_turn_fired = False
+                smart_turn_res: Any = None
                 hold_buf = ""
                 hold_deadline = 0.0
                 hold_meta: dict[str, Any] = {}
                 pre_roll: list[np.ndarray] = list(cal_chunks[-16:])
                 utt_chunks: list[np.ndarray] = []
+
+                def _cancel_smart_turn() -> None:
+                    nonlocal smart_turn_task, smart_turn_fired, smart_turn_res
+                    if smart_turn_task is not None and not smart_turn_task.done():
+                        smart_turn_task.cancel()
+                    smart_turn_task = None
+                    smart_turn_fired = False
+                    smart_turn_res = None
 
                 def _cancel_spec_eot() -> None:
                     nonlocal spec_eot_task, spec_eot_text
@@ -1021,6 +1470,7 @@ class SeabedController:
 
                     if edge == "start":
                         _cancel_spec_eot()
+                        _cancel_smart_turn()
                         if spec_plan is not None:
                             self.planner.cancel_speculative(spec_plan)
                             spec_plan = None
@@ -1045,7 +1495,7 @@ class SeabedController:
                         utt_chunks = list(pre_roll)
                         if self._use_gemini_live_stt():
                             await _maybe_start_live_turn()
-                        elif self._preview_worker is not None:
+                        if self._preview_worker is not None:
                             utt_seq = self._preview_worker.start(pre_roll)
                         pre_roll.clear()
                         if not busy:
@@ -1079,12 +1529,12 @@ class SeabedController:
                             else:
                                 live_pending_chunks.append(chunk)
                                 await _flush_live_pending()
-                        elif self._preview_worker is not None:
+                        if self._preview_worker is not None:
                             self._preview_worker.push(chunk, utt_seq)
                             tx = self._preview_worker.latest_text(utt_seq)
                             if tx and tx != last_partial:
                                 last_partial = tx
-                                if not busy or utt_bargein:
+                                if (not self._use_gemini_live_stt()) and (not busy or utt_bargein):
                                     self.hud.set_transcript(tx, "HEARING")
                                 # Cancel outdated mid-speech speculation if user resumed speaking
                                 if spec_plan is not None and vad.trailing_silence_ms() == 0.0 and tx != spec_draft:
@@ -1095,7 +1545,8 @@ class SeabedController:
                         # Streaming mid-utterance Kinglet @not_yet polling (~2-3ms CPU, throttled >=90ms):
                         # 1) Adapts tail silence (256ms on safe complete commands vs 640ms mid-clause).
                         # 2) Confidence-gates opt-in --speculate so half-finished speech never wastes RPM.
-                        draft_src = self._last_live_interim if self._use_gemini_live_stt() else last_partial
+                        # Prefer fresher cloud interim when present, else zero-RTT local Moonshine draft.
+                        draft_src = (self._last_live_interim or last_partial) if self._use_gemini_live_stt() else last_partial
                         draft_clean = (
                             draft_src.strip()
                             if (
@@ -1118,13 +1569,36 @@ class SeabedController:
                                 live_gate_text = draft_clean
                                 live_gate_at = now_g
                                 live_gate_res = self._score_kinglet_gate(draft_clean)
-                                if live_gate_res is not None:
-                                    if live_gate_res.is_safe_short_silence(prob_thresh=0.85, ny_thresh=0.05):
-                                        vad.dynamic_silence_chunks = max(6, int(round(256.0 / 32.0)))
-                                    elif live_gate_res.not_yet_prob >= 0.70:
-                                        vad.dynamic_silence_chunks = min(24, silence_chunks + 5)
-                                    else:
-                                        vad.dynamic_silence_chunks = None
+                                st_p = float(smart_turn_res.probability) if smart_turn_res is not None else None
+                                vad.dynamic_silence_chunks = compute_fused_silence_chunks(
+                                    silence_chunks, live_gate_res, st_p
+                                )
+
+                        # Acoustic prosody Smart Turn v3.2 ONNX (~26 ms CPU, fires once per silence pause).
+                        # Fused symmetrically via compute_fused_silence_chunks().
+                        if (
+                            not busy
+                            and self._turn_gate_mode != "off"
+                            and self._smart_turn.available
+                            and not bool(getattr(self.args, "no_smart_turn", False))
+                        ):
+                            sil_ms_now = vad.trailing_silence_ms()
+                            if sil_ms_now == 0.0:
+                                _cancel_smart_turn()
+                            elif sil_ms_now >= 160.0 and not smart_turn_fired and len(utt_chunks) >= 8:
+                                smart_turn_fired = True
+                                aud_snap = np.concatenate(utt_chunks)
+                                smart_turn_task = asyncio.create_task(asyncio.to_thread(self._smart_turn.score, aud_snap))
+                            if smart_turn_task is not None and smart_turn_task.done():
+                                try:
+                                    smart_turn_res = smart_turn_task.result()
+                                except Exception:
+                                    smart_turn_res = None
+                                smart_turn_task = None
+                                if smart_turn_res is not None:
+                                    vad.dynamic_silence_chunks = compute_fused_silence_chunks(
+                                        silence_chunks, live_gate_res, float(smart_turn_res.probability)
+                                    )
 
                         # Speculative tail-silence cloud EOT overlap: fires Drex/Gemini during the
                         # trailing silence window so RTT overlaps with silence + final STT.
@@ -1160,6 +1634,7 @@ class SeabedController:
 
                     if edge == "end" and in_utt:
                         in_utt = False
+                        _cancel_smart_turn()
                         self._last_live_interim = ""
                         live_gate_text = ""
                         live_gate_at = 0.0
@@ -1249,7 +1724,7 @@ class SeabedController:
                         moon_draft = ""
                         moon_ms = 0.0
                         if self._preview_worker is not None:
-                            if self.stt_mode == "moonshine" or self.args.speculate:
+                            if self.stt_mode == "moonshine" or self.args.speculate or self._use_gemini_live_stt():
                                 moon_draft, moon_ms = await self._preview_worker.stop_and_finalize(utt_seq)
                             else:
                                 self._preview_worker.stop_async(utt_seq)
@@ -1273,32 +1748,27 @@ class SeabedController:
                             final_tx, stt_ms, engine = moon_draft, moon_ms, "moonshine"
                         elif self._use_gemini_live_stt() and self._live_stt is not None:
                             self.hud.set_state("THINKING", "Finalizing transcript...")
-                            live_ok = False
                             tid = live_turn_id
                             if live_begin_task is not None:
                                 try:
                                     tid = await live_begin_task
                                 except Exception as exc:
-                                    print(f"[STT] GeminiLiveSTT connect failed ({exc}), falling back...")
+                                    print(f"[STT] GeminiLiveSTT connect failed ({type(exc).__name__}: {exc}), falling back...")
                                     tid = 0
                                 live_begin_task = None
                             live_started = False
                             live_turn_id = 0
-                            if tid:
+                            if tid and live_pending_chunks:
+                                batch = list(live_pending_chunks)
+                                live_pending_chunks.clear()
                                 try:
-                                    if live_pending_chunks:
-                                        batch = list(live_pending_chunks)
-                                        live_pending_chunks.clear()
-                                        await self._live_stt.push_chunk(np.concatenate(batch), tid)
-                                    final_tx, stt_ms = await self._live_stt.finish_utterance(tid, timeout_s=2.5)
-                                    engine = f"gemini-live:{self._live_stt.last_model_used}"
-                                    self._last_stt_conf = {}
-                                    live_ok = True
-                                except Exception as exc:
-                                    print(f"[STT] GeminiLiveSTT failed ({exc}), falling back to REST...")
+                                    await self._live_stt.push_chunk(np.concatenate(batch), tid)
+                                except Exception:
+                                    tid = 0
                             live_pending_chunks.clear()
-                            if not live_ok:
-                                final_tx, stt_ms, engine = await self._finalize_stt(full_audio)
+                            final_tx, stt_ms, engine = await self._finish_live_stt_hedged(
+                                tid, full_audio, moon_draft=moon_draft, moon_ms=moon_ms
+                            )
                         else:
                             self.hud.set_state("THINKING", f"Transcribing ({self._active_stt_label()})...")
                             final_tx, stt_ms, engine = await self._finalize_stt(full_audio)
@@ -1504,6 +1974,91 @@ class SeabedController:
                                 eot_ms = g_ms
                                 disp = "join" if hold_buf else ("fast_handoff" if is_ho else "fast_dispatch")
                                 turn_meta.update({"eot_choice": eot, "eot_conf": conf, "eot_ms": eot_ms})
+                                if hold_buf:
+                                    final_tx = candidate_tx
+                                    hold_buf = ""
+                                    hold_deadline = 0.0
+                                    hold_meta.clear()
+                                # Phase 3 Two-Speed local fast-path: dual consensus between Kinglet and
+                                # calibrated safety head executes quit/stop/app directly ($0 cloud LLM).
+                                if (
+                                    not bool(getattr(self.args, "no_direct_dispatch", False))
+                                    and self._direct_dispatch.available
+                                ):
+                                    dd = self._direct_dispatch.decide(
+                                        final_tx,
+                                        self._kinglet_gate,
+                                        gate_res,
+                                        has_pending_question=self._should_bypass_eot_for_pending_question(final_tx)
+                                        or bool(hasattr(self.planner, "has_pending_question") and self.planner.has_pending_question()),
+                                    )
+                                    if dd is not None:
+                                        self.planner.cancel_speculative(cur_spec)
+                                        cur_spec = None
+                                        idx_dd = self._cmd_idx
+                                        dd_ok = await self._execute_local_direct_dispatch(
+                                            dd,
+                                            final_tx,
+                                            idx_dd,
+                                            stt_ms=stt_ms,
+                                            stt_engine=engine,
+                                            t_last_speech_ns=t_last_speech_ns,
+                                            t_vad_end_ns=t_vad_end_ns,
+                                            speech_dur_ms=speech_dur_ms,
+                                            vad_endpoint_ms=vad_endpoint_ms,
+                                            utt_mean_sb_rms=float(vad_metrics.get("mean_sb_rms", 0.0) or 0.0),
+                                            stt_confidence=stt_conf,
+                                            gate_ms=g_ms,
+                                        )
+                                        if dd_ok:
+                                            self._cmd_idx += 1
+                                            self.logger.record_turn_decision(
+                                                TurnDecisionTrace(
+                                                    cmd_id=idx_dd,
+                                                    kind="eot",
+                                                    model="kinglet_direct",
+                                                    input_text=final_tx,
+                                                    choice="complete",
+                                                    confidence=dd.head_prob,
+                                                    latency_ms=round(g_ms + dd.latency_ms, 2),
+                                                    disposition="local_direct_dispatch",
+                                                    gate_top=dd.gate_choice,
+                                                    gate_not_yet=g_ny,
+                                                    gate_ms=g_ms,
+                                                )
+                                            )
+                                            if self.recorder is not None:
+                                                if dd.action_kind == "quit":
+                                                    await asyncio.to_thread(
+                                                        self.recorder.save_clip,
+                                                        full_audio,
+                                                        "accepted",
+                                                        speech_dur_ms,
+                                                        vad_endpoint_ms,
+                                                        vad_metrics,
+                                                        final_tx,
+                                                        idx_dd,
+                                                        engine,
+                                                        stt_ms,
+                                                        stt_conf,
+                                                    )
+                                                else:
+                                                    asyncio.create_task(
+                                                        asyncio.to_thread(
+                                                            self.recorder.save_clip,
+                                                            full_audio,
+                                                            "accepted",
+                                                            speech_dur_ms,
+                                                            vad_endpoint_ms,
+                                                            vad_metrics,
+                                                            final_tx,
+                                                            idx_dd,
+                                                            engine,
+                                                            stt_ms,
+                                                            stt_conf,
+                                                        )
+                                                    )
+                                            continue
                                 self.logger.record_turn_decision(
                                     TurnDecisionTrace(
                                         cmd_id=self._cmd_idx,
@@ -1521,11 +2076,6 @@ class SeabedController:
                                 )
                                 tag = "TURN/FAST-HANDOFF" if is_ho else "TURN/FAST"
                                 print(f"[{tag}] {g_top} ({conf:.2f}, ny={g_ny:.2f}, {g_ms:.1f}ms CPU — skipped cloud EOT) | {candidate_tx!r}")
-                                if hold_buf:
-                                    final_tx = candidate_tx
-                                    hold_buf = ""
-                                    hold_deadline = 0.0
-                                    hold_meta.clear()
                             elif kinglet_only_hold or (self._turn_gate_mode != "kinglet" and self._turn_clf.can_call()):
                                 spec_hit = False
                                 if kinglet_only_hold:
@@ -1535,7 +2085,7 @@ class SeabedController:
                                     eot_meta: dict[str, Any] = {"p_hold": g_ny}
                                 elif (
                                     spec_eot_task is not None
-                                    and normalize_gate_query(spec_eot_text) == normalize_gate_query(candidate_tx)
+                                    and spec_eot_matches(spec_eot_text, candidate_tx)
                                 ):
                                     t_wait0 = time.perf_counter_ns()
                                     eot, conf, _raw_ms, eot_meta = await spec_eot_task
@@ -1545,6 +2095,8 @@ class SeabedController:
                                     spec_hit = True
                                     eot_model = str(eot_meta.get("model") or self._turn_clf.model)
                                 else:
+                                    if spec_eot_task is not None and spec_eot_text:
+                                        print(f"[TURN/SPEC-MISS] draft={spec_eot_text!r} vs final={candidate_tx!r}")
                                     _cancel_spec_eot()
                                     eot, conf, eot_ms, eot_meta = await self._turn_clf.classify_eot_detailed(candidate_tx)
                                     eot_model = str(eot_meta.get("model") or self._turn_clf.model)
@@ -1657,6 +2209,7 @@ class SeabedController:
             stop_ev.set()
             bg_obs.stop()
             _cancel_spec_eot()
+            _cancel_smart_turn()
             if spec_plan is not None:
                 self.planner.cancel_speculative(spec_plan)
             if self._preview_worker is not None:
@@ -1673,6 +2226,14 @@ class SeabedController:
             if self._groq_stt is not None:
                 self._groq_stt.close()
             await asyncio.gather(obs_task, prev_task, return_exceptions=True)
+            if hasattr(self.os_slot, "stop_events"):
+                self.os_slot.stop_events()
+            try:
+                from src.os_state import shutdown_uia_workers
+
+                shutdown_uia_workers()
+            except Exception:
+                pass
             await self.planner.close()
             await self.agent.close()
             print("\n" + self.logger.format_summary(), flush=True)
@@ -1688,6 +2249,9 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--bargein-ms", type=int, default=192, help="Sustained speech (ms) required to barge into active command")
     p.add_argument("--echo-guard-ms", type=int, default=220, help="Post-action cooldown (ms) suppressing launch/click echo")
     p.add_argument("--no-silero", action="store_true", help="Disable Silero ONNX neural VAD scorer (use spectral EnergyVAD only)")
+    p.add_argument("--no-local-preview", action="store_true", help="Disable parallel local Moonshine streaming drafts alongside cloud STT")
+    p.add_argument("--no-smart-turn", action="store_true", help="Disable local Smart Turn v3.2 ONNX acoustic prosody silence tuning")
+    p.add_argument("--no-direct-dispatch", action="store_true", help="Disable Phase 3 local direct-dispatch fast-path ($0 LLM)")
     p.add_argument("--turn-gate", choices=["auto", "kinglet", "drex", "gemini", "off"], default="auto", help="End-of-turn gate: local Kinglet INT8 ONNX + cloud TurnClassifier fallback (default: auto)")
     p.add_argument("--turn-provider", choices=["auto", "drex", "gemini"], default="auto", help="TurnClassifier cloud backend (default: auto prefers drex when NACE_API_KEY is set)")
     p.add_argument("--turn-model", default="", help="Override TurnClassifier model (default: drex-latest for drex, gemini-decision-1 for gemini)")
@@ -1703,6 +2267,7 @@ def _parse_args() -> argparse.Namespace:
     p.add_argument("--size", type=int, default=512, help="Vision fallback JPEG square size (default: 512)")
     p.add_argument("--fps", type=float, default=10.0)
     p.add_argument("--dry-run", action="store_true", help="Preview HUD & actions without clicking/typing")
+    p.add_argument("--hud-variant", choices=["a", "b"], default="b", help="Floating HUD visual theme: a (Canopy Daylight) or b (Stratosphere Freefall)")
     p.add_argument("--gemini-live", action="store_true", help="Use native Gemini Live API (requires GEMINI_API_KEY)")
     p.add_argument("--duplex", action="store_true", help="Use gemini-live-duplex-1 with --gemini-live")
     p.add_argument("--speak", action="store_true", help="Play back Gemini Live voice replies")
@@ -1722,6 +2287,7 @@ def main() -> None:
         on_settings_saved=lambda s: ctrl_holder[0].request_settings_reload(s) if ctrl_holder else None,
         initial_badge="Starting Seabed...",
         initial_settings={"STT_LANG": args.lang},
+        variant=args.hud_variant,
     )
     ctrl = SeabedController(args, hud)
     ctrl_holder.append(ctrl)

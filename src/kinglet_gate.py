@@ -244,6 +244,30 @@ class KingletGateONNX:
         out = self._sess.run(None, {"input_ids": ids, "attention_mask": mask})[0]
         return np.asarray(out, dtype=np.float32)
 
+    def encode_query(self, text: str) -> np.ndarray | None:
+        """Return the L2-normalized 384-dim query vector from the loaded ONNX encoder (~1.5 ms CPU)."""
+        if self._sess is None or self._tok is None:
+            return None
+        q_norm = normalize_gate_query(text)
+        if not q_norm:
+            return None
+        key = f"q::{q_norm}"
+        with self._lock:
+            cached = self._vec_cache.get(key)
+            if cached is not None:
+                self._vec_cache.move_to_end(key)
+                return cached
+        try:
+            vec = self._embed([q_norm], self.max_query_tokens)[0]
+        except Exception:
+            return None
+        with self._lock:
+            self._vec_cache[key] = vec
+            self._vec_cache.move_to_end(key)
+            while len(self._vec_cache) > self._vec_cache_max:
+                self._vec_cache.popitem(last=False)
+        return vec
+
     def _ensure_screen(self, cache_key: str, candidates: list[GateCandidate]) -> tuple[bool, list[GateCandidate], np.ndarray]:
         if cache_key and cache_key == self._cache_key and self._cache_vecs is not None:
             return True, self._cache_cands, self._cache_vecs

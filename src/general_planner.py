@@ -69,10 +69,10 @@ SYSTEM_PROMPT_GENERAL = (
     "- Never click Chrome: Min/Max/Restore/Close (use WINOP minimize|maximize|restore, K ctrl+w, or K alt+f4), invent ctrl+<num> tab keys when content=0 -> LOOK alone, or spam raw C <x> <y>.\n"
     "- Ordinals (1st/2nd/nth): count ONLY matching items in UI:.\n"
     "- Never hallucinate keys/secrets/numbers/URLs for CLIP/T/SAY; use visible UI:/Notes:/clipboard only. Redact secrets in SAY.\n"
-    "- Bare app/site -> ONLY `L <name_or_url>` then `DONE` on the next line. Single-step cmd (incl. 1 key press, 1 WINOP, or 1 scroll `S 480`) -> action then `DONE` on the next line. Multi-step -> step then `NEXT` on the next line. After Create/Save/Close-confirm dialog (`Done`/`OK`/`Close all`) -> click then `DONE` on the next line.\n"
+    "- Bare app/site -> ONLY `L <name_or_url>` then `DONE` on the next line. Single-step cmd (incl. 1 key press, 1 WINOP, or 1 scroll `S 480`) -> action then `DONE` on the next line. Multi-step (including `L <app>` followed by another task like typing/calculating/copying) -> step then `NEXT` on the next line (NEVER emit bare `L <app>` alone for a compound task!). After Create/Save/Close-confirm dialog (`Done`/`OK`/`Close all`) -> click then `DONE` on the next line.\n"
     "- Switch window -> if target is in Open:, emit FOCUS <title_or_exe> directly (NEVER L <app> for an already-open window!). Never relaunch an open URL; if guessed URL fails, `L https://www.google.com/search?q=<q>` or ASK.\n"
     "- Pending question:/Active goal:/Notes: stay active even if another app has focus. Short replies ('yes'/'no'/'not right now') answer Pending question: — emit `SAY Okay...` then `DONE` (or act) instead of IGNORE.\n"
-    "- Copy/paste page text: use `READ` first (never click address bar before K ctrl+a/ctrl+c!). Verify [CLIPBOARD] after CLIP/ctrl+c; paste with K ctrl+v once (never double-paste!) instead of re-typing long text. Ask confirmations with ASK (never SAY ...?). If Steps done already gave the answer -> DONE.\n"
+    "- Copy/paste page text: emit `READ` first, then copy the requested text directly with `CLIP <exact text>` (do NOT run K ctrl+a/ctrl+c on a webpage after `READ` or click the address bar). Verify [CLIPBOARD] after CLIP/ctrl+c; paste with K ctrl+v once (never double-paste!) instead of re-typing long text. Ask confirmations with ASK (never SAY ...?). If Steps done already gave the answer -> DONE.\n"
     "- Seek math: n=PRESS COUNT (l/j=10s, right/left=5s; +60s -> K l 6). Close tab -> K ctrl+w then DONE; close active app window -> K alt+f4 then DONE (only when user names that window/app, not Seabed).\n"
     "- Avoid repeating clicks, scrolls, pastes, or READ on unchanged/mismatched text."
 )
@@ -576,6 +576,9 @@ class _StepOutcome:
     tool_notes_added: list[str] = field(default_factory=list)
     duplicate_blocked: bool = False
     closed_window_action: bool = False
+    pre_focus_text_len: int = -1
+    pre_focus_hwnd: int = 0
+    exec_via: str = ""
     cancelled: bool = False
     error: str = ""
 
@@ -643,6 +646,8 @@ class GeneralPlanner:
         self.step_logger = step_logger
         self._fallback_clients: dict[tuple[str, str], UnifiedVLMClient] = {}
         self._model_cooldown: dict[tuple[str, str], float] = {}
+        self._ewma_ttft_ms: dict[tuple[str, str], float] = {}
+        self._hedge_enabled: bool = True
         self._active_task: TaskState | None = None
         self._last_task: TaskState | None = None
         self._pending_bargein_clauses: list[tuple[float, str]] = []
@@ -749,6 +754,7 @@ class GeneralPlanner:
                         "need_vision": bool(out.need_vision),
                         "auto_vision": bool(auto_vision),
                         "cancelled": bool(out.cancelled),
+                        "exec_via": out.exec_via,
                     },
                     error=out.error or out.last_err,
                 )
@@ -962,6 +968,36 @@ class GeneralPlanner:
         cfg = ProviderConfig.from_env(provider_override=prov)
         return await self._get_client(prov, cfg.resolved_model(), cfg.reasoning_effort)
 
+    async def prewarm_failover_clients(self, max_text: int = 1, max_vision: int = 1) -> int:
+        """Pre-warm top healthy text and vision failover HTTP pools so 429/503/hedges skip cold TLS setup."""
+        warmed = 0
+        primary = self._primary_key()
+        text_specs = [c for c in self._candidate_specs(include_primary=False, require_vision=False) if c[:2] != primary][:max_text]
+        vis_specs = [c for c in self._candidate_specs(include_primary=False, require_vision=True) if c[:2] != primary][:max_vision]
+        seen: set[tuple[str, str]] = set()
+        for prov, model, re_eff in text_specs + vis_specs:
+            key = (prov, model)
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                await self._get_client(prov, model, re_eff)
+                warmed += 1
+            except Exception:
+                continue
+        return warmed
+
+    def _record_ewma_ttft(self, prov: str, model: str, ttft_ms: float) -> None:
+        if ttft_ms <= 0:
+            return
+        key = (prov, model)
+        prev = self._ewma_ttft_ms.get(key)
+        self._ewma_ttft_ms[key] = ttft_ms if prev is None else (0.7 * prev + 0.3 * ttft_ms)
+
+    def _hedge_delay_s(self, prov: str, model: str) -> float:
+        ewma_ms = self._ewma_ttft_ms.get((prov, model), 450.0)
+        return max(0.90, min(2.20, (2.0 * ewma_ms) / 1000.0))
+
     async def close(self) -> None:
         for cl in self._fallback_clients.values():
             try:
@@ -1022,7 +1058,7 @@ class GeneralPlanner:
                     filtered = [el for el in snap.elements if el.idx in keep]
                     if filtered:
                         prompt_snap = dataclasses.replace(snap, elements=filtered)
-                        max_els = 12
+                        max_els = min(32, max(12, len(filtered)))
             except Exception:
                 prompt_snap = snap
         base = prompt_snap.format_for_prompt(
@@ -1055,10 +1091,19 @@ class GeneralPlanner:
         prev_hwnd: int = 0,
         launched_app: bool = False,
     ) -> tuple[OSStateSnapshot | None, float, float]:
-        """Adaptive settle: wait for focus transfer on app launch or content hydration on URL launch."""
+        """Adaptive settle: wake on Win32 SetWinEventHook transitions when active, else poll cleanly."""
         t_s0 = time.perf_counter_ns()
+        has_ev = bool(
+            hasattr(self.os_slot, "has_event_monitor")
+            and self.os_slot.has_event_monitor() is True
+            and hasattr(self.os_slot, "wait_for_change")
+        )
+        ev_seq = self.os_slot.event_seq() if has_ev else 0
         if not launched_url and not launched_app and settle_s < 0.6:
-            await asyncio.sleep(settle_s)
+            if has_ev:
+                await self.os_slot.wait_for_change(ev_seq, timeout_s=max(0.05, settle_s), skip_pids=self.skip_pids)
+            else:
+                await asyncio.sleep(settle_s)
             settle_ms = (time.perf_counter_ns() - t_s0) / 1_000_000.0
             t_o0 = time.perf_counter_ns()
             try:
@@ -1070,7 +1115,11 @@ class GeneralPlanner:
 
         max_wait_s = 3.5 if launched_url else (1.8 if launched_app else max(0.7, settle_s))
         deadline = time.monotonic() + max_wait_s
-        await asyncio.sleep(min(0.45, settle_s) if not launched_app else min(0.35, max(0.18, settle_s)))
+        first_wait_s = min(0.45, settle_s) if not launched_app else min(0.35, max(0.18, settle_s))
+        if has_ev:
+            ev_seq, _kind, _h = await self.os_slot.wait_for_change(ev_seq, timeout_s=first_wait_s, skip_pids=self.skip_pids)
+        else:
+            await asyncio.sleep(first_wait_s)
         cur: OSStateSnapshot | None = None
         obs_ms = 0.0
         while True:
@@ -1102,7 +1151,11 @@ class GeneralPlanner:
                 )
             if loaded or time.monotonic() >= deadline:
                 break
-            await asyncio.sleep(0.20 if launched_app else 0.25)
+            poll_wait_s = 0.20 if launched_app else 0.25
+            if has_ev:
+                ev_seq, _kind, _h = await self.os_slot.wait_for_change(ev_seq, timeout_s=poll_wait_s, skip_pids=self.skip_pids)
+            else:
+                await asyncio.sleep(poll_wait_s)
         total_ms = (time.perf_counter_ns() - t_s0) / 1_000_000.0
         return cur, max(0.0, total_ms - obs_ms), obs_ms
 
@@ -1442,14 +1495,29 @@ class GeneralPlanner:
                 cur_t = _snap_title(snap).lower()
                 q_low = act.text.strip().lower()
                 if not is_dry and cur_t and q_low and (q_low in cur_t or cur_t in q_low):
-                    outcome.duplicate_blocked = True
-                    task.stuck_count += 1
-                    _note(
-                        "SYSTEM",
-                        f"Already focused on '{_snap_title(snap)}'. Do NOT call FOCUS again — act on this window now.",
-                    )
-                    task.add_history(f"SKIP_DUP FOCUS {act.text[:20]}")
-                    outcome.action_statuses.append("blocked")
+                    hist_tag = f"ALREADY_FOCUSED {_snap_title(snap)[:24]}"
+                    if task.history and task.history[-1] == hist_tag:
+                        # Only block when the model repeats self-FOCUS in a loop on the same window.
+                        outcome.duplicate_blocked = True
+                        task.stuck_count += 1
+                        _note(
+                            "SYSTEM",
+                            f"Repeated FOCUS on already-active '{_snap_title(snap)}'. Stop calling FOCUS — act on this window or emit DONE.",
+                        )
+                        task.add_history(f"SKIP_DUP FOCUS {act.text[:20]}")
+                        outcome.action_statuses.append("blocked")
+                    else:
+                        # First self-FOCUS is a harmless no-op (already on target window): record 'done'
+                        # so it never triggers spurious parse_error, stuck_count++, or auto_vision.
+                        outcome.actions_executed += 1
+                        outcome.action_statuses.append("done")
+                        _note(
+                            "SYSTEM",
+                            f"Already focused on '{_snap_title(snap)}'. Act on this window directly now, or emit DONE if switching was the entire goal.",
+                        )
+                        task.add_history(hist_tag)
+                        if not outcome.first_summary:
+                            outcome.first_summary = f"Already on {_snap_title(snap)[:28]}"
                 elif is_dry:
                     task.add_history(f"[DRY-RUN] FOCUS {act.text[:24]}")
                     outcome.actions_executed += 1
@@ -1496,6 +1564,7 @@ class GeneralPlanner:
                             outcome.actions_executed += 1
                             outcome.action_statuses.append("done")
                             outcome.settle_s = max(outcome.settle_s, 0.25)
+                            self._open_win_cache = (0.0, "")
                             summ_w = _summarize_action(act, matched)
                             task.add_history(f"WINOP {act.key} {matched[:24]}")
                             task.add_milestone(summ_w)
@@ -1697,16 +1766,32 @@ class GeneralPlanner:
                         outcome.saw_next = True
                         return True, False
         # Pass through Seabed's own HUD pill when a click target lies underneath it;
-        # fall back to status='blocked' only when the HUD backend cannot temporarily hide.
+        # when UIA pattern-first is eligible, defer pill hiding into Win32Executor so
+        # pattern dispatch never flickers the pill.
+        target_el_obj = (
+            snap.element_by_id(resolved.element_id)
+            if resolved.kind in ("click", "double_click", "right_click") and resolved.element_id > 0
+            else None
+        )
+        can_pattern_click = bool(
+            resolved.kind == "click"
+            and target_el_obj is not None
+            and getattr(target_el_obj, "runtime_id", ())
+            and int(getattr(snap, "hwnd", 0) or 0) > 0
+        )
         hide_pill_for_click = False
+        defer_pill_hide = False
         if resolved.kind in ("click", "double_click", "right_click") and self.hud is not None and hasattr(self.hud, "is_point_in_pill"):
             wl, wt, ww, wh = desktop_rect
             px_chk = int(wl + (resolved.x / 1000.0) * ww)
             py_chk = int(wt + (resolved.y / 1000.0) * wh)
             if self.hud.is_point_in_pill(px_chk, py_chk):
                 if not self._is_dry_run(dry_run) and hasattr(self.hud, "set_pill_hidden"):
-                    hide_pill_for_click = bool(self.hud.set_pill_hidden(True))
-                if not hide_pill_for_click and not self._is_dry_run(dry_run):
+                    if can_pattern_click and hasattr(self.executor, "set_pointer_guard"):
+                        defer_pill_hide = True
+                    else:
+                        hide_pill_for_click = bool(self.hud.set_pill_hidden(True))
+                if not hide_pill_for_click and not defer_pill_hide and not self._is_dry_run(dry_run):
                     outcome.last_err = "Target covered by Seabed HUD pill"
                     outcome.action_statuses.append("blocked")
                     _note("SYSTEM", "Target coordinates are covered by Seabed's own control pill; use keyboard shortcut (e.g. K ctrl+l) instead.")
@@ -1715,6 +1800,16 @@ class GeneralPlanner:
                     return True, False
         if rect is not None and hasattr(self.executor, "set_next_highlight_rect"):
             self.executor.set_next_highlight_rect(rect)
+        if hasattr(self.executor, "set_next_target_element"):
+            self.executor.set_next_target_element(
+                target_el_obj,
+                hwnd=int(getattr(snap, "hwnd", 0) or 0),
+            )
+        if defer_pill_hide and hasattr(self.executor, "set_pointer_guard"):
+            self.executor.set_pointer_guard(
+                lambda: bool(self.hud.set_pill_hidden(True)),
+                lambda: self.hud.set_pill_hidden(False),
+            )
         if self.hud is not None and not outcome.first_summary:
             self.hud.set_state("ACTING", _summarize_action(resolved, lbl))
 
@@ -1800,6 +1895,23 @@ class GeneralPlanner:
                                 await asyncio.sleep(0.18)
                                 return True, False
 
+        # Capture focused editable/document char count before paste/type so post-action deltas
+        # confirm success even when the window title does not change.
+        if (
+            not self._is_dry_run(dry_run)
+            and (resolved.kind == "type" or (resolved.kind == "key" and resolved.key.lower() == "ctrl+v"))
+        ):
+            try:
+                import src.os_state as _os_state
+
+                rfl_fn = getattr(_os_state, "read_focused_text_length", None)
+                if rfl_fn is not None:
+                    pre_len, _pre_ct = await asyncio.to_thread(rfl_fn, self.skip_pids)
+                    outcome.pre_focus_text_len = int(pre_len)
+                    outcome.pre_focus_hwnd = int(getattr(snap, "hwnd", 0) or 0)
+            except Exception:
+                pass
+
         await self._wait_if_paused()
         t_e0 = time.perf_counter_ns()
         try:
@@ -1809,10 +1921,15 @@ class GeneralPlanner:
         finally:
             if hide_pill_for_click and self.hud is not None and hasattr(self.hud, "set_pill_hidden"):
                 self.hud.set_pill_hidden(False)
+            if defer_pill_hide and hasattr(self.executor, "set_pointer_guard"):
+                self.executor.set_pointer_guard(None, None)
         t_e1 = time.perf_counter_ns()
         outcome.exec_ms += (t_e1 - t_e0) / 1_000_000.0
         res_status = str(getattr(res, "status", "") or ("done" if res.ok else "failed"))
         outcome.action_statuses.append(res_status)
+        via_val = str(getattr(res, "exec_via", "") or "")
+        if via_val:
+            outcome.exec_via = via_val
         if res.ok:
             outcome.actions_executed += 1
             guard.record(resolved)
@@ -1891,45 +2008,38 @@ class GeneralPlanner:
         p_build_ms = (time.perf_counter_ns() - t_p0) / 1_000_000.0
         candidates = self._candidate_specs(include_primary=True, require_vision=False)
         last_out = _StepOutcome()
+        sys_prompt = self._semantic_system_prompt()
+        max_tok = max(96, int(self.agent.ablation.max_tokens))
 
-        for attempt_i, (prov, model, re_eff) in enumerate(candidates):
-            try:
-                client = await self._get_client(prov, model, re_eff)
-            except Exception:
-                continue
+        async def _consume_stream(
+            client: UnifiedVLMClient,
+            prov: str,
+            model: str,
+            attempt_i: int,
+            *,
+            initial_deltas: list[str] | None = None,
+            stream_iter: Any | None = None,
+            metrics_override: StreamMetrics | None = None,
+            t_req_ns: int = 0,
+        ) -> _StepOutcome:
             out = _StepOutcome(provider=prov, model=client.provider_cfg.resolved_model())
+            if metrics_override is not None:
+                out.metrics = metrics_override
             self.last_attempt_provider = prov
             self.last_attempt_model = out.model
             parser = LineParser()
             guard = _RepeatGuard()
             metrics = out.metrics
             phase = "semantic" if attempt_i == 0 else "semantic_failover"
-            t_req_ns = time.perf_counter_ns()
-            try:
-                async for delta in client.stream_text_fast(
-                    self._semantic_system_prompt(),
-                    user_prompt,
-                    metrics,
-                    max_tokens=max(96, int(self.agent.ablation.max_tokens)),
-                ):
-                    for act in parser.feed(delta):
-                        ok, esc = await self._execute_one_action(
-                            act, snap, desktop_rect, instruction, task, guard, out, dry_run=dry_run
-                        )
-                        if (
-                            esc
-                            or out.saw_ignore
-                            or out.saw_stop
-                            or out.saw_quit
-                            or out.saw_ask
-                            or out.saw_next
-                            or out.saw_obs
-                            or out.saw_done
-                            or guard.stop_stream
-                        ):
-                            break
+            req_start = t_req_ns or time.perf_counter_ns()
+
+            async def _handle_delta(delta: str) -> bool:
+                for act in parser.feed(delta):
+                    _ok, esc = await self._execute_one_action(
+                        act, snap, desktop_rect, instruction, task, guard, out, dry_run=dry_run
+                    )
                     if (
-                        out.need_vision
+                        esc
                         or out.saw_ignore
                         or out.saw_stop
                         or out.saw_quit
@@ -1939,8 +2049,8 @@ class GeneralPlanner:
                         or out.saw_done
                         or guard.stop_stream
                     ):
-                        break
-                if not (
+                        return True
+                return (
                     out.need_vision
                     or out.saw_ignore
                     or out.saw_stop
@@ -1950,9 +2060,25 @@ class GeneralPlanner:
                     or out.saw_obs
                     or out.saw_done
                     or guard.stop_stream
-                ):
+                )
+
+            try:
+                stopped = False
+                if initial_deltas:
+                    for d0 in initial_deltas:
+                        if await _handle_delta(d0):
+                            stopped = True
+                            break
+                if not stopped:
+                    if stream_iter is None:
+                        stream_iter = client.stream_text_fast(sys_prompt, user_prompt, metrics, max_tokens=max_tok)
+                    async for delta in stream_iter:
+                        if await _handle_delta(delta):
+                            stopped = True
+                            break
+                if not stopped:
                     for act in parser.flush():
-                        ok, esc = await self._execute_one_action(
+                        _ok, esc = await self._execute_one_action(
                             act, snap, desktop_rect, instruction, task, guard, out, dry_run=dry_run
                         )
                         if (
@@ -1982,10 +2108,9 @@ class GeneralPlanner:
                     prompt_text=user_prompt, tool_notes="", settle_ms=settle_ms, obs_wait_ms=obs_wait_ms,
                     prompt_build_ms=p_build_ms,
                 )
-                last_out = out
-                continue
+                return out
 
-            f_cmd_ms = max(0.0, (out.first_cmd_ns - t_req_ns) / 1_000_000.0) if out.first_cmd_ns else float(metrics.ttft_ms or 0.0)
+            f_cmd_ms = max(0.0, (out.first_cmd_ns - req_start) / 1_000_000.0) if out.first_cmd_ns else float(metrics.ttft_ms or 0.0)
             tool_delta = "\n".join(out.tool_notes_added).strip()
             if metrics.http_status in (429,) or metrics.http_status >= 500:
                 if metrics.http_status == 429:
@@ -1995,11 +2120,11 @@ class GeneralPlanner:
                     prompt_text=user_prompt, tool_notes="", settle_ms=settle_ms, obs_wait_ms=obs_wait_ms,
                     prompt_build_ms=p_build_ms, first_cmd_ms=f_cmd_ms,
                 )
-                last_out = out
-                continue
+                return out
 
             if out.first_cmd_ns:
                 metrics.ttft_ms = metrics.ttft_ms or f_cmd_ms
+            self._record_ewma_ttft(prov, model, float(metrics.ttft_ms or f_cmd_ms or 0.0))
             out.cost_usd = client.provider_cfg.estimate_cost_usd(
                 metrics.prompt_tokens, metrics.completion_tokens, metrics.cached_tokens
             )
@@ -2008,6 +2133,119 @@ class GeneralPlanner:
                 prompt_text=user_prompt, tool_notes=tool_delta, settle_ms=settle_ms, obs_wait_ms=obs_wait_ms,
                 prompt_build_ms=p_build_ms, first_cmd_ms=f_cmd_ms,
             )
+            return out
+
+        # EWMA-gated hedged tail race (only fires secondary if primary yields 0 tokens past delay threshold;
+        # race resolves strictly BEFORE any action executes so side effects never duplicate).
+        tried_keys: set[tuple[str, str]] = set()
+        if self._hedge_enabled and len(candidates) >= 2:
+            p0, m0, r0 = candidates[0]
+            p1, m1, r1 = candidates[1]
+            c0 = None
+            c1 = None
+            try:
+                c0 = await self._get_client(p0, m0, r0)
+            except Exception:
+                c0 = None
+            try:
+                if (p1, m1) in self._fallback_clients:
+                    c1 = self._fallback_clients[(p1, m1)]
+            except Exception:
+                c1 = None
+            if c0 is not None and c1 is not None:
+                delay_s = self._hedge_delay_s(p0, m0)
+                t0_ns = time.perf_counter_ns()
+                met0 = StreamMetrics()
+                it0 = c0.stream_text_fast(sys_prompt, user_prompt, met0, max_tokens=max_tok).__aiter__()
+                t_anext0 = asyncio.create_task(it0.__anext__())
+
+                async def _drain_loser(task_l: asyncio.Task[Any], iter_l: Any) -> None:
+                    task_l.cancel()
+                    try:
+                        await task_l
+                    except (asyncio.CancelledError, StopAsyncIteration, Exception):
+                        pass
+                    if hasattr(iter_l, "aclose"):
+                        try:
+                            await iter_l.aclose()
+                        except Exception:
+                            pass
+
+                try:
+                    done, _ = await asyncio.wait({t_anext0}, timeout=delay_s)
+                    if done:
+                        first_d0 = t_anext0.result()
+                        tried_keys.add((p0, m0))
+                        out0 = await _consume_stream(
+                            c0, p0, m0, 0,
+                            initial_deltas=[first_d0], stream_iter=it0, metrics_override=met0, t_req_ns=t0_ns,
+                        )
+                        if not out0.error and out0.metrics.http_status != 429 and out0.metrics.http_status < 500:
+                            return out0
+                        last_out = out0
+                    else:
+                        # Primary stalled past EWMA hedge threshold — race pre-warmed secondary to first delta.
+                        t1_ns = time.perf_counter_ns()
+                        met1 = StreamMetrics()
+                        it1 = c1.stream_text_fast(sys_prompt, user_prompt, met1, max_tokens=max_tok).__aiter__()
+                        t_anext1 = asyncio.create_task(it1.__anext__())
+                        done2, pending2 = await asyncio.wait({t_anext0, t_anext1}, return_when=asyncio.FIRST_COMPLETED)
+                        for p_task in pending2:
+                            await _drain_loser(p_task, it1 if p_task is t_anext1 else it0)
+                        winner_task = next(iter(done2))
+                        if winner_task is t_anext1:
+                            tried_keys.add((p1, m1))
+                            try:
+                                first_d1 = winner_task.result()
+                                out1 = await _consume_stream(
+                                    c1, p1, m1, 1,
+                                    initial_deltas=[first_d1], stream_iter=it1, metrics_override=met1, t_req_ns=t1_ns,
+                                )
+                                if not out1.error and out1.metrics.http_status != 429 and out1.metrics.http_status < 500:
+                                    return out1
+                                last_out = out1
+                            except StopAsyncIteration:
+                                pass
+                            except Exception:
+                                pass
+                        else:
+                            tried_keys.add((p0, m0))
+                            try:
+                                first_d0 = winner_task.result()
+                                out0 = await _consume_stream(
+                                    c0, p0, m0, 0,
+                                    initial_deltas=[first_d0], stream_iter=it0, metrics_override=met0, t_req_ns=t0_ns,
+                                )
+                                if not out0.error and out0.metrics.http_status != 429 and out0.metrics.http_status < 500:
+                                    return out0
+                                last_out = out0
+                            except StopAsyncIteration:
+                                pass
+                            except Exception:
+                                pass
+                except StopAsyncIteration:
+                    tried_keys.add((p0, m0))
+                except asyncio.CancelledError:
+                    await _drain_loser(t_anext0, it0)
+                    return _StepOutcome(provider=p0, model=c0.provider_cfg.resolved_model(), cancelled=True)
+                except Exception as exc:
+                    await _drain_loser(t_anext0, it0)
+                    tried_keys.add((p0, m0))
+                    last_out = _StepOutcome(provider=p0, model=c0.provider_cfg.resolved_model(), error=str(exc))
+
+        for attempt_i, (prov, model, re_eff) in enumerate(candidates):
+            if (prov, model) in tried_keys:
+                continue
+            try:
+                client = await self._get_client(prov, model, re_eff)
+            except Exception:
+                continue
+            out = await _consume_stream(client, prov, model, attempt_i)
+            if out.cancelled:
+                return out
+            if out.error or out.metrics.http_status in (429,) or out.metrics.http_status >= 500:
+                last_out = out
+                continue
             return out
 
         return last_out
@@ -2965,15 +3203,42 @@ class GeneralPlanner:
                 # Window-close boundary guard: if a close action closed the window and exposed an unrelated app, STOP cleanly!
                 if last_step.closed_window_action and win_changed:
                     break
-                # Record post-paste/type confirmation delta (e.g. Notepad 'Untitled' -> '*Where every...') to prevent double-pasting!
+                # Record post-paste/type confirmation delta (title update OR focused ValuePattern/TextPattern char-count delta)
+                # to prevent double-pasting or silently missed focus.
                 did_paste_or_type = any(
                     a.lower().startswith(("k ctrl+v", "t ")) for a in (last_step.step_actions or [])
                 )
+                did_ctrl_v = any(a.lower().startswith("k ctrl+v") for a in (last_step.step_actions or []))
                 if did_paste_or_type and new_t and new_t != prev_t and prev_hwnd == new_hwnd:
                     task.add_note(
                         "SYSTEM",
                         f"Paste/type succeeded (window title updated to '{new_t[:48]}'). Do NOT paste again; emit DONE if the goal is complete.",
                     )
+                elif (
+                    did_paste_or_type
+                    and not self._is_dry_run(dry_run)
+                    and prev_hwnd == new_hwnd
+                    and last_step.pre_focus_text_len >= 0
+                ):
+                    try:
+                        import src.os_state as _os_state
+
+                        rfl_fn = getattr(_os_state, "read_focused_text_length", None)
+                        if rfl_fn is not None:
+                            post_len, _post_ct = await asyncio.to_thread(rfl_fn, self.skip_pids)
+                            if post_len > last_step.pre_focus_text_len:
+                                delta_c = post_len - last_step.pre_focus_text_len
+                                task.add_note(
+                                    "SYSTEM",
+                                    f"Paste/type succeeded (focused field grew {last_step.pre_focus_text_len} -> {post_len} chars, +{delta_c}). Do NOT paste again; emit DONE if the goal is complete.",
+                                )
+                            elif did_ctrl_v and post_len == last_step.pre_focus_text_len:
+                                task.add_note(
+                                    "SYSTEM",
+                                    f"Paste did NOT change focused field length ({post_len} chars). Verify focus is inside an editable field before retrying.",
+                                )
+                    except Exception:
+                        pass
                 # Unexpected foreground switch guard: invalidate prior approval & warn model not to reuse old #<id>s.
                 intentional_switch = any(
                     a.startswith(("L ", "FOCUS ", "WIN", "WINOP ")) or "tab" in a.lower()
@@ -3194,6 +3459,32 @@ class GeneralPlanner:
             )
             task.add_history("RETRY_EMPTY_DONE")
             step_out.saw_next = True
+        elif (
+            not step_out.cancelled
+            and not step_out.saw_stop
+            and not step_out.saw_quit
+            and not step_out.saw_ask
+            and not step_out.saw_ignore
+            and not step_out.saw_done
+            and not step_out.saw_next
+            and not step_out.saw_obs
+            and not step_out.need_vision
+            and step_out.actions_executed == 1
+            and any(a.startswith(("L ", "FOCUS ")) for a in (step_out.step_actions or []))
+        ):
+            # Structural compound-goal guard: if step 1 only launched/focused an app WITHOUT emitting DONE,
+            # and the user's instruction contains additional work beyond a bare launch/switch, settle and
+            # continue to step 2 instead of silently exiting halfway through the request.
+            inst_low = f" {(instruction or '').strip().lower()} "
+            inst_words = [w for w in inst_low.split() if w]
+            has_compound = (
+                len(inst_words) >= 5
+                or " and " in inst_low
+                or " then " in inst_low
+                or "," in (instruction or "")
+            )
+            if has_compound:
+                step_out.saw_next = True
 
         if step_out.need_vision or step_out.saw_next or step_out.saw_obs:
             return await self._continue_task_loop(

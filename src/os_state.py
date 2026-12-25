@@ -10,17 +10,20 @@ And provides WindowsAppIndex backed purely by Windows Get-StartApps, App Paths, 
 from __future__ import annotations
 
 import asyncio
+import array
+import atexit
 import difflib
 import json
 import math
 import os
+import queue
 import shutil
 import subprocess
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 _UIA_CONTROL_TYPES = frozenset({
     "ButtonControl",
@@ -97,6 +100,8 @@ class UIElement:
     cx: int
     cy: int
     is_chrome: bool = False
+    runtime_id: tuple[int, ...] = ()
+    is_selected: bool = False
 
 
 @dataclass(frozen=True)
@@ -111,9 +116,463 @@ class _CandidateElement:
     height: int
     is_chrome: bool
     is_caption: bool
+    runtime_id: tuple[int, ...] = ()
+    is_selected: bool = False
+
+
+def _parse_runtime_id(raw: Any) -> tuple[int, ...]:
+    """Convert a COM SAFEARRAY/tuple/list RuntimeId into an immutable int tuple."""
+    if raw is None:
+        return ()
+    try:
+        vals = tuple(int(x) for x in raw)
+        return vals if vals else ()
+    except Exception:
+        return ()
+
+
+# ---------- Persistent COM STA UIA Worker Threads ----------
+# Decouples read-only perception (`observe`/`READ`/delta checks) from UIA pattern execution
+# (`Invoke`/`Select`/`Toggle`/`SetValue`) so neither incurs per-call COM init/teardown overhead
+# and a modal-blocking Invoke() can never freeze foreground perception.
+
+_UIA_STOP = object()
+
+
+class _UIAWorkerThread:
+    """Single persistent daemon thread owning one COM STA apartment for UIAutomation calls."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+        self._q: queue.Queue[Any] = queue.Queue()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        self._ident: int = 0
+        self._auto_mod_id: int = 0
+        self._stop_event = threading.Event()
+
+    def _ensure_started(self, expected_auto_mod_id: int) -> bool:
+        if sys.platform != "win32":
+            return False
+        with self._lock:
+            if (
+                self._thread is not None
+                and self._thread.is_alive()
+                and self._auto_mod_id == expected_auto_mod_id
+            ):
+                return True
+            if self._thread is not None and self._thread.is_alive():
+                self._stop_event.set()
+                self._q.put(_UIA_STOP)
+            self._stop_event = threading.Event()
+            self._auto_mod_id = expected_auto_mod_id
+            self._q = queue.Queue()
+            t = threading.Thread(target=self._run, args=(self._q, self._stop_event), name=self._name, daemon=True)
+            self._thread = t
+            t.start()
+            return True
+
+    def _run(self, job_q: queue.Queue[Any], stop_ev: threading.Event) -> None:
+        self._ident = threading.get_ident()
+        try:
+            import uiautomation as auto
+
+            with auto.UIAutomationInitializerInThread():
+                while not stop_ev.is_set():
+                    try:
+                        item = job_q.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    if item is _UIA_STOP:
+                        break
+                    fn, args, kwargs, done_ev, box = item
+                    try:
+                        box["value"] = fn(auto, *args, **kwargs)
+                    except BaseException as exc:
+                        box["error"] = exc
+                    finally:
+                        done_ev.set()
+        except BaseException as exc:
+            # Drain queued waiters cleanly if COM initialization fails.
+            while True:
+                try:
+                    item = job_q.get_nowait()
+                except queue.Empty:
+                    break
+                if item is _UIA_STOP:
+                    break
+                _fn, _args, _kwargs, done_ev, box = item
+                box["error"] = exc
+                done_ev.set()
+
+    def call(
+        self,
+        fn: Callable[..., Any],
+        *args: Any,
+        timeout_s: float = 1.5,
+        **kwargs: Any,
+    ) -> Any:
+        """Execute `fn(auto, *args, **kwargs)` on the persistent COM STA thread."""
+        if sys.platform != "win32":
+            raise RuntimeError("UIA STA worker requires Windows")
+        import uiautomation as auto
+
+        # Run inline if already on this worker thread to prevent self-deadlock.
+        if threading.get_ident() == self._ident:
+            return fn(auto, *args, **kwargs)
+
+        # Keep test-injected fakes off the persistent COM worker so mock patching stays deterministic.
+        if type(auto).__name__ != "module" or not hasattr(auto, "UIAutomationInitializerInThread"):
+            with auto.UIAutomationInitializerInThread():
+                return fn(auto, *args, **kwargs)
+
+        self._ensure_started(id(auto))
+        done_ev = threading.Event()
+        box: dict[str, Any] = {}
+        self._q.put((fn, args, kwargs, done_ev, box))
+        if not done_ev.wait(timeout=max(0.05, float(timeout_s))):
+            raise TimeoutError(f"{self._name} timed out after {timeout_s:.2f}s")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_event.set()
+            t = self._thread
+            if t is not None and t.is_alive():
+                self._q.put(_UIA_STOP)
+            self._thread = None
+
+
+_UIA_PERCEPTION_WORKER = _UIAWorkerThread("Seabed-UIA-Perception")
+_UIA_ACTION_WORKER = _UIAWorkerThread("Seabed-UIA-Action")
+
+
+def _get_uia_perception_worker() -> _UIAWorkerThread:
+    return _UIA_PERCEPTION_WORKER
+
+
+def _get_uia_action_worker() -> _UIAWorkerThread:
+    return _UIA_ACTION_WORKER
+
+
+# ---------- Win32 SetWinEventHook Event Bus ----------
+EVENT_SYSTEM_FOREGROUND = 0x0003
+EVENT_OBJECT_CREATE = 0x8000
+EVENT_OBJECT_NAMECHANGE = 0x800C
+OBJID_WINDOW = 0
+WINEVENT_OUTOFCONTEXT = 0x0000
+WINEVENT_SKIPOWNPROCESS = 0x0002
+WM_QUIT = 0x0012
+
+
+class WinEventMonitor:
+    """Event-driven Win32 focus/title/window-create bus backed by SetWinEventHook.
+
+    Uses a dedicated daemon thread with a GetMessageW pump so OS window transitions wake
+    `_background_observer()` and `_smart_settle()` immediately instead of polling sleeps.
+    """
+
+    def __init__(self, skip_pids: set[int] | None = None) -> None:
+        self._skip_pids: set[int] = set(skip_pids or ())
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._seq: int = 0
+        self._fg_seq: int = 0
+        self._title_seq: int = 0
+        self._last_hwnd: int = 0
+        self._last_kind: str = ""
+        self._last_ns: int = 0
+        self._thread: threading.Thread | None = None
+        self._thread_id: int = 0
+        self._ready = threading.Event()
+        self._active = False
+        self._proc: Any = None  # Strong ref prevents GC of active ctypes WINEVENTPROC callback
+        self._async_waiters: list[tuple[asyncio.AbstractEventLoop, asyncio.Event, int]] = []
+
+    @property
+    def active(self) -> bool:
+        return self._active
+
+    def set_skip_pids(self, skip_pids: set[int] | None) -> None:
+        with self._lock:
+            self._skip_pids = set(skip_pids or ())
+
+    def snapshot(self) -> tuple[int, str, int]:
+        with self._lock:
+            return self._seq, self._last_kind, self._last_hwnd
+
+    def seq(self) -> int:
+        with self._lock:
+            return self._seq
+
+    def record_event(self, kind: str, hwnd: int = 0) -> int:
+        """Record an OS window transition event and wake all sync/async waiters."""
+        now_ns = time.perf_counter_ns()
+        to_notify: list[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+        with self._cond:
+            self._seq += 1
+            if kind == "foreground":
+                self._fg_seq = self._seq
+            elif kind == "namechange":
+                self._title_seq = self._seq
+            self._last_kind = kind
+            self._last_hwnd = int(hwnd or 0)
+            self._last_ns = now_ns
+            seq = self._seq
+            self._cond.notify_all()
+            if self._async_waiters:
+                keep: list[tuple[asyncio.AbstractEventLoop, asyncio.Event, int]] = []
+                for loop, ev, since in self._async_waiters:
+                    if seq > since:
+                        to_notify.append((loop, ev))
+                    else:
+                        keep.append((loop, ev, since))
+                self._async_waiters = keep
+        for loop, ev in to_notify:
+            try:
+                if not loop.is_closed():
+                    loop.call_soon_threadsafe(ev.set)
+            except Exception:
+                pass
+        return seq
+
+    def wait_for_event(self, since_seq: int, timeout_s: float = 0.5) -> tuple[int, str, int]:
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        with self._cond:
+            while self._seq <= since_seq:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._cond.wait(timeout=rem)
+            return self._seq, self._last_kind, self._last_hwnd
+
+    async def async_wait_for_event(self, since_seq: int, timeout_s: float = 0.5) -> tuple[int, str, int]:
+        loop = asyncio.get_running_loop()
+        ev = asyncio.Event()
+        with self._lock:
+            if self._seq > since_seq:
+                return self._seq, self._last_kind, self._last_hwnd
+            entry = (loop, ev, int(since_seq))
+            self._async_waiters.append(entry)
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=max(0.01, float(timeout_s)))
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            with self._lock:
+                if entry in self._async_waiters:
+                    self._async_waiters.remove(entry)
+        return self.snapshot()
+
+    def start(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return self._active
+            self._ready.clear()
+            t = threading.Thread(target=self._pump_main, name="Seabed-WinEventHook", daemon=True)
+            self._thread = t
+            t.start()
+        self._ready.wait(timeout=0.5)
+        return self._active
+
+    def _pump_main(self) -> None:
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            tid = int(kernel32.GetCurrentThreadId())
+            self._thread_id = tid
+
+            winevent_proc_t = ctypes.WINFUNCTYPE(
+                None,
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.HWND,
+                ctypes.c_long,
+                ctypes.c_long,
+                wintypes.DWORD,
+                wintypes.DWORD,
+            )
+            user32.SetWinEventHook.argtypes = [
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.HMODULE,
+                winevent_proc_t,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.DWORD,
+            ]
+            user32.SetWinEventHook.restype = wintypes.HANDLE
+            user32.UnhookWinEvent.argtypes = [wintypes.HANDLE]
+            user32.UnhookWinEvent.restype = wintypes.BOOL
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+            user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+            user32.IsWindowVisible.argtypes = [wintypes.HWND]
+            user32.IsWindowVisible.restype = wintypes.BOOL
+            user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+            user32.GetMessageW.restype = wintypes.BOOL
+            user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.PostThreadMessageW.restype = wintypes.BOOL
+
+            # Force creation of the thread message queue before marking ready so stop() never races.
+            msg = wintypes.MSG()
+            user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)
+
+            def _callback(
+                _h_hook: int,
+                event: int,
+                hwnd: int,
+                id_object: int,
+                _id_child: int,
+                _ev_thread: int,
+                _ev_time: int,
+            ) -> None:
+                try:
+                    h = int(hwnd or 0)
+                    if not h:
+                        return
+                    if event == EVENT_SYSTEM_FOREGROUND:
+                        pid = wintypes.DWORD(0)
+                        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                        with self._lock:
+                            if pid.value in self._skip_pids:
+                                return
+                        self.record_event("foreground", h)
+                    elif event == EVENT_OBJECT_CREATE and id_object == OBJID_WINDOW:
+                        if not user32.IsWindowVisible(h):
+                            return
+                        pid = wintypes.DWORD(0)
+                        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                        with self._lock:
+                            if pid.value in self._skip_pids:
+                                return
+                        self.record_event("create", h)
+                    elif event == EVENT_OBJECT_NAMECHANGE and id_object == OBJID_WINDOW:
+                        fg_h = int(user32.GetForegroundWindow() or 0)
+                        if h != fg_h:
+                            return
+                        pid = wintypes.DWORD(0)
+                        user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                        with self._lock:
+                            if pid.value in self._skip_pids:
+                                return
+                        self.record_event("namechange", h)
+                except Exception:
+                    return
+
+            self._proc = winevent_proc_t(_callback)
+            flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
+            hooks: list[int] = []
+            for ev_id in (EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_CREATE, EVENT_OBJECT_NAMECHANGE):
+                hh = user32.SetWinEventHook(ev_id, ev_id, None, self._proc, 0, 0, flags)
+                if hh:
+                    hooks.append(int(hh))
+
+            self._active = bool(hooks)
+            self._ready.set()
+            if not hooks:
+                return
+
+            while True:
+                rc = int(user32.GetMessageW(ctypes.byref(msg), None, 0, 0))
+                if rc <= 0:
+                    break
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+
+            for hh in hooks:
+                try:
+                    user32.UnhookWinEvent(hh)
+                except Exception:
+                    pass
+        except Exception:
+            self._active = False
+            self._ready.set()
+        finally:
+            self._active = False
+            self._proc = None
+
+    def stop(self) -> None:
+        tid = self._thread_id
+        t = self._thread
+        self._active = False
+        if tid and sys.platform == "win32":
+            try:
+                import ctypes
+
+                ctypes.windll.user32.PostThreadMessageW(int(tid), WM_QUIT, 0, 0)
+            except Exception:
+                pass
+        if t is not None and t.is_alive() and threading.current_thread() is not t:
+            t.join(timeout=0.35)
+        with self._lock:
+            self._thread = None
+            self._thread_id = 0
+
+
+_ACTIVE_EVENT_MONITORS: list[WinEventMonitor] = []
+
+
+def shutdown_uia_workers() -> None:
+    """Cleanly stop persistent COM STA threads and WinEventHook monitors."""
+    for mon in list(_ACTIVE_EVENT_MONITORS):
+        try:
+            mon.stop()
+        except Exception:
+            pass
+    _ACTIVE_EVENT_MONITORS.clear()
+    _UIA_PERCEPTION_WORKER.stop()
+    _UIA_ACTION_WORKER.stop()
+
+
+atexit.register(shutdown_uia_workers)
 
 
 _MODAL_CUE_WORDS = ("close dialog", "cancel", "dismiss")
+
+
+def _select_chrome_for_prompt(chrome: list[UIElement], budget: int) -> list[UIElement]:
+    """Keep ordered TabItem siblings intact (plus selected tab) ahead of secondary toolbar chrome."""
+    if budget <= 0 or not chrome:
+        return []
+    tabs = [el for el in chrome if el.control_type == "TabItem"]
+    if not tabs:
+        return chrome[: budget - 3] + chrome[-3:] if (len(chrome) > budget and budget >= 4) else chrome[:budget]
+    non_tabs = [el for el in chrome if el.control_type != "TabItem"]
+    if len(tabs) <= budget:
+        kept_tabs = tabs
+    else:
+        sel = [el for el in tabs if el.is_selected]
+        kept_tabs = tabs[: max(1, budget - len(sel) - 1)]
+        for s in sel:
+            if s not in kept_tabs and len(kept_tabs) < budget:
+                kept_tabs.append(s)
+        if tabs[-1] not in kept_tabs and len(kept_tabs) < budget:
+            kept_tabs.append(tabs[-1])
+        kept_tabs.sort(key=lambda e: e.cx)
+    rem = max(0, budget - len(kept_tabs))
+    if rem <= 0 or not non_tabs:
+        return kept_tabs
+    kept_other = non_tabs[: rem - 3] + non_tabs[-3:] if (len(non_tabs) > rem and rem >= 4) else non_tabs[:rem]
+    return kept_tabs + kept_other
+
+
+def _is_iconic_hwnd(hwnd: int) -> bool:
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.user32.IsIconic(int(hwnd)))
+    except Exception:
+        return False
 
 
 def is_modal_elements(elements: list[UIElement] | tuple[UIElement, ...]) -> bool:
@@ -181,21 +640,16 @@ class OSStateSnapshot:
             shown_content = _trim_content_for_prompt(content, limit)
             shown_chrome: list[UIElement] = []
         elif content and chrome and (len(content) + len(chrome) > limit):
-            ch_cap = min(len(chrome), 6 if limit >= 16 else max(1, limit // 4))
-            c_cap = max(1, limit - ch_cap)
+            tab_n = sum(1 for el in chrome if el.control_type == "TabItem")
+            min_ch = min(len(chrome), max(6 if limit >= 16 else max(1, limit // 4), min(tab_n, max(1, limit // 2))))
+            c_cap = max(1, limit - min_ch)
             shown_content = _trim_content_for_prompt(content, c_cap)
             rem = max(0, limit - len(shown_content))
-            if len(chrome) > rem and rem >= 4:
-                shown_chrome = chrome[: rem - 3] + chrome[-3:]
-            else:
-                shown_chrome = chrome[:rem]
+            shown_chrome = _select_chrome_for_prompt(chrome, rem)
         else:
             shown_content = _trim_content_for_prompt(content, limit)
             rem = max(0, limit - len(shown_content))
-            if len(chrome) > rem and rem >= 4:
-                shown_chrome = chrome[: rem - 3] + chrome[-3:]
-            else:
-                shown_chrome = chrome[:rem]
+            shown_chrome = _select_chrome_for_prompt(chrome, rem)
 
         def _fmt(el: UIElement) -> str:
             wl, wt, ww, wh = self.win_rect
@@ -204,8 +658,9 @@ class OSStateSnapshot:
             role = _ROLE_SHORT.get(el.control_type, el.control_type[:3].lower())
             val_limit = 48 if el.control_type in _SLIDER_TYPES else 20
             val_part = f'="{el.value[:val_limit]}"' if el.value else ""
+            sel_part = " [selected]" if el.is_selected else ""
             short_name = el.name if len(el.name) <= 44 else el.name[:43] + "…"
-            return f"[{el.idx}] {role}@{nx},{ny} {short_name!r}{val_part}"
+            return f"[{el.idx}] {role}@{nx},{ny} {short_name!r}{val_part}{sel_part}"
 
         lines.append(f"UI (doc={doc_flag}, content={len(content)}, chrome={len(chrome)}):")
         for el in shown_content:
@@ -414,12 +869,21 @@ _TEXT_CONTROL_TYPES = frozenset({
 
 def _get_foreground_control(auto: Any, skip: set[int]) -> Any | None:
     fg = auto.GetForegroundControl()
-    if fg is None or fg.ProcessId in skip:
+    fg_hwnd = 0
+    if fg is not None:
+        try:
+            fg_hwnd = int(fg.NativeWindowHandle or 0)
+        except Exception:
+            fg_hwnd = 0
+    if fg is None or fg.ProcessId in skip or _is_iconic_hwnd(fg_hwnd):
         fg = None
         try:
             for ch in auto.GetRootControl().GetChildren():
                 try:
                     if ch.ProcessId in skip:
+                        continue
+                    ch_hwnd = int(ch.NativeWindowHandle or 0)
+                    if _is_iconic_hwnd(ch_hwnd):
                         continue
                     r = ch.BoundingRectangle
                     if r.width() > 200 and r.height() > 150 and (ch.Name or "").strip():
@@ -455,21 +919,27 @@ def _extract_doc_text_fallback(auto: Any, fg_el: Any, max_chars: int) -> list[st
                 if tp is None:
                     continue
                 raw_segments: list[str] = []
-                try:
-                    vis_ranges = tp.GetVisibleRanges()
-                    if vis_ranges:
-                        for vr in vis_ranges:
-                            seg = vr.GetText(max(1, max_chars - total))
-                            if seg:
-                                raw_segments.append(str(seg))
-                                if sum(len(s) for s in raw_segments) >= max_chars:
-                                    break
-                except Exception:
-                    raw_segments = []
-                if not raw_segments and tp.DocumentRange is not None:
-                    raw = tp.DocumentRange.GetText(max(1, max_chars - total))
-                    if raw:
-                        raw_segments.append(str(raw))
+                # Prefer DocumentRange.GetText() first: on Chromium/Electron it returns in ~4 ms,
+                # whereas TextPattern.GetVisibleRanges() can stall >5 seconds on multi-range DOMs.
+                if tp.DocumentRange is not None:
+                    try:
+                        raw = tp.DocumentRange.GetText(max(1, max_chars - total))
+                        if raw:
+                            raw_segments.append(str(raw))
+                    except Exception:
+                        raw_segments = []
+                if not raw_segments and tp.DocumentRange is None:
+                    try:
+                        vis_ranges = tp.GetVisibleRanges()
+                        if vis_ranges:
+                            for vr in vis_ranges:
+                                seg = vr.GetText(max(1, max_chars - total))
+                                if seg:
+                                    raw_segments.append(str(seg))
+                                    if sum(len(s) for s in raw_segments) >= max_chars:
+                                        break
+                    except Exception:
+                        raw_segments = []
                 for seg in raw_segments:
                     for line in seg.splitlines():
                         cleaned = " ".join(line.split())
@@ -485,158 +955,193 @@ def _extract_doc_text_fallback(auto: Any, fg_el: Any, max_chars: int) -> list[st
     return out
 
 
+def _merge_read_text_and_doc(
+    chunks: list[tuple[int, int, str]],
+    doc_lines: list[str],
+    max_chars: int,
+) -> str:
+    """Merge reading-order UI chunks with DocumentControl TextPattern lines.
+
+    When substantial document prose exists (>= 80 chars), place document lines ahead of
+    navigation links so article bodies are never starved by browser header chrome.
+    """
+    if max_chars <= 0:
+        return ""
+    sorted_chunks = sorted(chunks, key=lambda item: (item[0], item[1]))
+    doc_total_chars = sum(len(s) for s in doc_lines)
+    doc_first = bool(doc_lines and doc_total_chars >= 80)
+
+    seen: set[str] = set()
+    lines: list[str] = []
+    total = 0
+
+    def _append_line(txt: str) -> bool:
+        nonlocal total
+        key = txt.lower()
+        if not txt or key in seen:
+            return False
+        seen.add(key)
+        lines.append(txt)
+        total += len(txt) + 1
+        return total >= max_chars
+
+    if doc_first:
+        for txt in doc_lines:
+            if _append_line(txt):
+                break
+        if total < max_chars:
+            for _, _, txt in sorted_chunks:
+                if _append_line(txt):
+                    break
+    else:
+        for _, _, txt in sorted_chunks:
+            if _append_line(txt):
+                break
+        if total < max_chars and doc_lines:
+            for txt in doc_lines:
+                if _append_line(txt):
+                    break
+
+    result = "\n".join(lines)
+    if len(result) > max_chars:
+        result = result[: max(0, max_chars - 1)].rstrip() + "…"
+    return result
+
+
+def _extract_visible_text_on_sta(
+    auto: Any,
+    skip: set[int],
+    max_chars: int,
+    budget_s: float,
+    t0: float,
+) -> tuple[str, str]:
+    chunks: list[tuple[int, int, str]] = []
+    doc_lines: list[str] = []
+    win_title = ""
+
+    fg = _get_foreground_control(auto, skip)
+    if fg is None:
+        return "", ""
+    try:
+        win_title = _norm_text(fg.Name, limit=120)
+    except Exception:
+        win_title = ""
+
+    win_rect = (0, 0, 1920, 1080)
+    try:
+        fr = fg.BoundingRectangle
+        if fr.width() > 0 and fr.height() > 0:
+            win_rect = (int(fr.left), int(fr.top), int(fr.width()), int(fr.height()))
+    except Exception:
+        pass
+    wl, wt, ww, wh = win_rect
+    wr, wb = wl + ww, wt + wh
+    row_bucket = max(18, min(40, int(wh * 0.02)))
+
+    uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
+    prop = auto.PropertyId
+    ct_enum = auto.ControlType
+    type_ids = [getattr(ct_enum, t) for t in _TEXT_CONTROL_TYPES if hasattr(ct_enum, t)]
+    type_cond = uia.CreateOrConditionFromArray([uia.CreatePropertyCondition(prop.ControlTypeProperty, tid) for tid in type_ids])
+    off_cond = uia.CreatePropertyCondition(prop.IsOffscreenProperty, False)
+    cond = uia.CreateAndCondition(type_cond, off_cond)
+
+    cache_req = uia.CreateCacheRequest()
+    for pid in (
+        prop.ControlTypeProperty,
+        prop.NameProperty,
+        prop.BoundingRectangleProperty,
+        prop.ValueValueProperty,
+        prop.RangeValueValueProperty,
+        prop.RangeValueMinimumProperty,
+        prop.RangeValueMaximumProperty,
+    ):
+        try:
+            cache_req.AddProperty(pid)
+        except Exception:
+            continue
+
+    arr = fg.Element.FindAllBuildCache(_TREE_SCOPE_DESCENDANTS, cond, cache_req)
+    type_names = auto.ControlTypeNames
+    count = int(arr.Length) if arr is not None else 0
+
+    for i in range(count):
+        if (time.perf_counter() - t0) >= budget_s:
+            break
+        try:
+            el = arr.GetElement(i)
+            r = el.CachedBoundingRectangle
+            rl, rt, rr, rb = int(r.left), int(r.top), int(r.right), int(r.bottom)
+            if rr <= wl or rl >= wr or rb <= wt or rt >= wb:
+                continue
+            ct_id = int(el.CachedControlType)
+            ct_name = type_names.get(ct_id, "")
+            ct_short = ct_name.replace("Control", "")
+            if rr - rl < 4 or rb - rt < 4:
+                continue
+            nm = _norm_text(el.CachedName, limit=800)
+            val = ""
+            if ct_short in _VALUE_TYPES:
+                try:
+                    val = _norm_text(el.GetCachedPropertyValue(prop.ValueValueProperty), limit=120)
+                    if val and ("?" in val) and len(val) > 56:
+                        base_part, _, q_part = val.partition("?")
+                        if len(base_part) <= 64 and ("q=" in q_part or "search=" in q_part):
+                            q_keep = next((kv for kv in q_part.split("&") if kv.startswith(("q=", "search="))), "")
+                            val = f"{base_part}?{q_keep[:40]}" if q_keep else base_part
+                        else:
+                            val = base_part[:64]
+                except Exception:
+                    val = ""
+                if not val and ct_short in _SLIDER_TYPES:
+                    try:
+                        val = _format_range_value(
+                            el.GetCachedPropertyValue(prop.RangeValueValueProperty),
+                            el.GetCachedPropertyValue(prop.RangeValueMinimumProperty),
+                            el.GetCachedPropertyValue(prop.RangeValueMaximumProperty),
+                        )
+                    except Exception:
+                        val = ""
+            if nm and val and val.lower() not in nm.lower():
+                text = f"{nm}: {val}"
+            else:
+                text = nm or val
+            if not text:
+                continue
+            cx = max(wl, min(wr, (max(rl, wl) + min(rr, wr)) // 2))
+            cy = max(wt, min(wb, (max(rt, wt) + min(rb, wb)) // 2))
+            chunks.append((cy // row_bucket, cx, text))
+        except Exception:
+            continue
+
+    # Always query DocumentControl TextPattern when present (even if browser header links filled chunks)
+    # so article prose and editor contents are never skipped behind nav chrome.
+    doc_lines = _extract_doc_text_fallback(auto, fg.Element, max_chars)
+    return win_title, _merge_read_text_and_doc(chunks, doc_lines, max_chars)
+
+
 def extract_visible_text_with_title(
     skip_pids: set[int] | None = None,
     max_chars: int = 2400,
     time_budget_ms: float = 260.0,
 ) -> tuple[str, str]:
-    """Extract (window_title, visible_text) from the actual foreground window read by UIA."""
+    """Extract (window_title, visible_text) from the actual foreground window on the persistent UIA STA thread."""
     t0 = time.perf_counter()
     if sys.platform != "win32" or max_chars <= 0:
         return "", ""
-
     skip = skip_pids or set()
     budget_s = max(0.02, float(time_budget_ms) / 1000.0)
-    chunks: list[tuple[int, int, str]] = []
-    doc_fallback_lines: list[str] = []
-    win_title = ""
-
     try:
-        import uiautomation as auto
-
-        with auto.UIAutomationInitializerInThread():
-            fg = _get_foreground_control(auto, skip)
-            if fg is None:
-                return "", ""
-            try:
-                win_title = _norm_text(fg.Name, limit=120)
-            except Exception:
-                win_title = ""
-
-            win_rect = (0, 0, 1920, 1080)
-            try:
-                fr = fg.BoundingRectangle
-                if fr.width() > 0 and fr.height() > 0:
-                    win_rect = (int(fr.left), int(fr.top), int(fr.width()), int(fr.height()))
-            except Exception:
-                pass
-            wl, wt, ww, wh = win_rect
-            wr, wb = wl + ww, wt + wh
-            row_bucket = max(18, min(40, int(wh * 0.02)))
-
-            uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
-            prop = auto.PropertyId
-            ct_enum = auto.ControlType
-            type_ids = [getattr(ct_enum, t) for t in _TEXT_CONTROL_TYPES if hasattr(ct_enum, t)]
-            type_cond = uia.CreateOrConditionFromArray([uia.CreatePropertyCondition(prop.ControlTypeProperty, tid) for tid in type_ids])
-            off_cond = uia.CreatePropertyCondition(prop.IsOffscreenProperty, False)
-            cond = uia.CreateAndCondition(type_cond, off_cond)
-
-            cache_req = uia.CreateCacheRequest()
-            for pid in (
-                prop.ControlTypeProperty,
-                prop.NameProperty,
-                prop.BoundingRectangleProperty,
-                prop.ValueValueProperty,
-                prop.RangeValueValueProperty,
-                prop.RangeValueMinimumProperty,
-                prop.RangeValueMaximumProperty,
-            ):
-                try:
-                    cache_req.AddProperty(pid)
-                except Exception:
-                    continue
-
-            arr = fg.Element.FindAllBuildCache(_TREE_SCOPE_DESCENDANTS, cond, cache_req)
-            type_names = auto.ControlTypeNames
-            count = int(arr.Length) if arr is not None else 0
-
-            for i in range(count):
-                if (time.perf_counter() - t0) >= budget_s:
-                    break
-                try:
-                    el = arr.GetElement(i)
-                    r = el.CachedBoundingRectangle
-                    rl, rt, rr, rb = int(r.left), int(r.top), int(r.right), int(r.bottom)
-                    if rr <= wl or rl >= wr or rb <= wt or rt >= wb:
-                        continue
-                    ct_id = int(el.CachedControlType)
-                    ct_name = type_names.get(ct_id, "")
-                    ct_short = ct_name.replace("Control", "")
-                    if rr - rl < 4 or rb - rt < 4:
-                        continue
-                    nm = _norm_text(el.CachedName, limit=800)
-                    val = ""
-                    if ct_short in _VALUE_TYPES:
-                        try:
-                            val = _norm_text(el.GetCachedPropertyValue(prop.ValueValueProperty), limit=120)
-                            if val and ("?" in val) and len(val) > 56:
-                                # Keep host/path/short query without long tracking tokens eating READ budget.
-                                base_part, _, q_part = val.partition("?")
-                                if len(base_part) <= 64 and ("q=" in q_part or "search=" in q_part):
-                                    q_keep = next((kv for kv in q_part.split("&") if kv.startswith(("q=", "search="))), "")
-                                    val = f"{base_part}?{q_keep[:40]}" if q_keep else base_part
-                                else:
-                                    val = base_part[:64]
-                        except Exception:
-                            val = ""
-                        if not val and ct_short in _SLIDER_TYPES:
-                            try:
-                                val = _format_range_value(
-                                    el.GetCachedPropertyValue(prop.RangeValueValueProperty),
-                                    el.GetCachedPropertyValue(prop.RangeValueMinimumProperty),
-                                    el.GetCachedPropertyValue(prop.RangeValueMaximumProperty),
-                                )
-                            except Exception:
-                                val = ""
-                    if nm and val and val.lower() not in nm.lower():
-                        text = f"{nm}: {val}"
-                    else:
-                        text = nm or val
-                    if not text:
-                        continue
-                    cx = max(wl, min(wr, (max(rl, wl) + min(rr, wr)) // 2))
-                    cy = max(wt, min(wb, (max(rt, wt) + min(rb, wb)) // 2))
-                    chunks.append((cy // row_bucket, cx, text))
-                except Exception:
-                    continue
-
-            chunks_chars = sum(len(txt) for _, _, txt in chunks)
-            if (len(chunks) < 12 or chunks_chars < 600) and (time.perf_counter() - t0) < budget_s:
-                doc_fallback_lines = _extract_doc_text_fallback(auto, fg.Element, max_chars)
+        return _get_uia_perception_worker().call(
+            _extract_visible_text_on_sta,
+            skip,
+            max_chars,
+            budget_s,
+            t0,
+            timeout_s=max(0.6, budget_s + 0.45),
+        )
     except Exception:
-        pass
-
-    chunks.sort(key=lambda item: (item[0], item[1]))
-    seen: set[str] = set()
-    lines: list[str] = []
-    total = 0
-
-    for _, _, txt in chunks:
-        key = txt.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        lines.append(txt)
-        total += len(txt) + 1
-        if total >= max_chars:
-            break
-
-    if total < max_chars and doc_fallback_lines:
-        for txt in doc_fallback_lines:
-            key = txt.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            lines.append(txt)
-            total += len(txt) + 1
-            if total >= max_chars:
-                break
-
-    result = "\n".join(lines)
-    if len(result) > max_chars:
-        result = result[: max(0, max_chars - 1)].rstrip() + "…"
-    return win_title, result
+        return "", ""
 
 
 def extract_visible_text(
@@ -811,16 +1316,46 @@ def window_state_op(
                 return False, "", f"No open window matching {title_substr!r}"
             hwnd, matched_title = chosen
         else:
-            hwnd = int(user32.GetForegroundWindow() or 0)
-            if not hwnd:
-                return False, "", "No active foreground window"
-            tlen = int(user32.GetWindowTextLengthW(hwnd))
-            if tlen > 0:
-                buf = ctypes.create_unicode_buffer(tlen + 1)
-                user32.GetWindowTextW(hwnd, buf, tlen + 1)
-                matched_title = _norm_text(buf.value, limit=120)
+            from ctypes import wintypes
+
+            skip = skip_pids or set()
+            fg_h = int(user32.GetForegroundWindow() or 0)
+            if fg_h:
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(fg_h, ctypes.byref(pid))
+                if pid.value in skip:
+                    fg_h = 0
+            if fg_h:
+                hwnd = fg_h
+            else:
+                wins_top = list_open_windows(skip_pids=skip, max_items=1)
+                if not wins_top:
+                    return False, "", "No active foreground window"
+                hwnd, matched_title = wins_top[0]
+            if not matched_title:
+                tlen = int(user32.GetWindowTextLengthW(hwnd))
+                if tlen > 0:
+                    buf = ctypes.create_unicode_buffer(tlen + 1)
+                    user32.GetWindowTextW(hwnd, buf, tlen + 1)
+                    matched_title = _norm_text(buf.value, limit=120)
 
         user32.ShowWindow(hwnd, sw_map[action])
+        if action == "restore" and query:
+            try:
+                user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+        elif action == "minimize":
+            # Explicitly hand foreground activation to the next visible non-minimized window
+            # so subsequent scans don't keep reporting the minimized HWND as active.
+            skip = skip_pids or set()
+            for cand_h, _cand_t in list_open_windows(skip_pids=skip, max_items=6):
+                if cand_h != hwnd and not _is_iconic_hwnd(cand_h):
+                    try:
+                        user32.SetForegroundWindow(cand_h)
+                    except Exception:
+                        pass
+                    break
         return True, matched_title or title_substr or "window", ""
     except Exception as exc:
         return False, matched_title, str(exc)
@@ -1140,14 +1675,17 @@ def _select_chrome(
 
 
 def _finalize_elements(
-    raw_items: list[tuple[str, str, str, tuple[int, int, int, int], int, int, int, int]],
+    raw_items: list[tuple[Any, ...]],
     win_rect: tuple[int, int, int, int],
     doc_rects: list[tuple[int, int, int, int]],
     max_elements: int,
 ) -> tuple[list[UIElement], int, int]:
     deduped: dict[tuple[str, int, int], _CandidateElement] = {}
     name_locs: dict[str, list[tuple[tuple[str, int, int], _CandidateElement]]] = {}
-    for ct_short, name, value, rect, cx, cy, w, h in raw_items:
+    for row in raw_items:
+        ct_short, name, value, rect, cx, cy, w, h = row[:8]
+        rt_id = row[8] if len(row) >= 9 else ()
+        is_sel = bool(row[9]) if len(row) >= 10 else False
         name_low = name.lower()
         is_cap = _is_caption_chrome(ct_short, name_low, cx, cy, win_rect)
         is_chr = True if is_cap else (not _is_inside_any_rect(cx, cy, doc_rects) if doc_rects else False)
@@ -1162,6 +1700,8 @@ def _finalize_elements(
             height=h,
             is_chrome=is_chr,
             is_caption=is_cap,
+            runtime_id=tuple(rt_id) if rt_id else (),
+            is_selected=is_sel,
         )
         # Collapse duplicate card/thumbnail links sharing the exact same long title inside one card area.
         if len(name_low) >= 10 and ct_short in ("Hyperlink", "Button", "ListItem") and not is_chr:
@@ -1209,6 +1749,8 @@ def _finalize_elements(
             cx=c.cx,
             cy=c.cy,
             is_chrome=c.is_chrome,
+            runtime_id=c.runtime_id,
+            is_selected=c.is_selected,
         )
         for i, c in enumerate(ordered, start=1)
     ]
@@ -1219,7 +1761,7 @@ def _scan_uia_com(
     auto: Any,
     fg_el: Any,
     win_rect: tuple[int, int, int, int],
-) -> tuple[list[tuple[str, str, str, tuple[int, int, int, int], int, int, int, int]], list[tuple[int, int, int, int]]]:
+) -> tuple[list[tuple[Any, ...]], list[tuple[int, int, int, int]]]:
     """Single-pass UIAutomation COM subtree query with cached properties (reaches deep DocumentControl trees fast)."""
     uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
     prop = auto.PropertyId
@@ -1240,6 +1782,8 @@ def _scan_uia_com(
         prop.RangeValueValueProperty,
         prop.RangeValueMinimumProperty,
         prop.RangeValueMaximumProperty,
+        prop.RuntimeIdProperty,
+        prop.SelectionItemIsSelectedProperty,
     ):
         try:
             cache_req.AddProperty(pid)
@@ -1251,7 +1795,7 @@ def _scan_uia_com(
     type_names = auto.ControlTypeNames
 
     doc_rects: list[tuple[int, int, int, int]] = []
-    raw_items: list[tuple[str, str, str, tuple[int, int, int, int], int, int, int, int]] = []
+    raw_items: list[tuple[Any, ...]] = []
     count = int(arr.Length) if arr is not None else 0
 
     for i in range(count):
@@ -1293,7 +1837,18 @@ def _scan_uia_com(
                         )
                     except Exception:
                         val = ""
-            raw_items.append((ct_short, nm, val, crect, cx, cy, w, h))
+            rt_id: tuple[int, ...] = ()
+            try:
+                rt_id = _parse_runtime_id(el.GetCachedPropertyValue(prop.RuntimeIdProperty))
+            except Exception:
+                rt_id = ()
+            is_sel = False
+            if ct_short in ("TabItem", "RadioButton", "ListItem", "TreeItem"):
+                try:
+                    is_sel = bool(el.GetCachedPropertyValue(prop.SelectionItemIsSelectedProperty))
+                except Exception:
+                    is_sel = False
+            raw_items.append((ct_short, nm, val, crect, cx, cy, w, h, rt_id, is_sel))
         except Exception:
             continue
 
@@ -1366,61 +1921,42 @@ def _scan_uia_bfs(
     return raw_items, doc_rects
 
 
-def scan_foreground_uia(
-    skip_pids: set[int] | None = None,
-    max_elements: int = 45,
-    time_budget_ms: float = 220.0,
-    seq: int = 0,
+def _scan_foreground_on_sta(
+    auto: Any,
+    skip: set[int],
+    max_elements: int,
+    budget_s: float,
+    t0: float,
+    seq: int,
 ) -> OSStateSnapshot:
-    """Fast UIAutomation scan prioritizing visible content-area controls over window chrome."""
-    t0 = time.perf_counter()
-    if sys.platform != "win32":
-        return OSStateSnapshot(seq=seq, ts_mono_ns=time.perf_counter_ns())
+    fg = _get_foreground_control(auto, skip)
+    if fg is None:
+        return OSStateSnapshot(
+            seq=seq,
+            ts_mono_ns=time.perf_counter_ns(),
+            scan_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
 
-    skip = skip_pids or set()
-    budget_s = time_budget_ms / 1000.0
-    items: list[UIElement] = []
-    win_title = ""
-    hwnd = 0
-    win_rect = (0, 0, 1920, 1080)
-    has_document = False
-    content_count = 0
-    chrome_count = 0
-
+    win_title = _norm_text(fg.Name, limit=80)
     try:
-        import uiautomation as auto
-
-        with auto.UIAutomationInitializerInThread():
-            fg = _get_foreground_control(auto, skip)
-            if fg is None:
-                return OSStateSnapshot(
-                    seq=seq,
-                    ts_mono_ns=time.perf_counter_ns(),
-                    scan_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-                )
-
-            win_title = _norm_text(fg.Name, limit=80)
-            try:
-                hwnd = int(fg.NativeWindowHandle or 0)
-            except Exception:
-                hwnd = 0
-            try:
-                fr = fg.BoundingRectangle
-                if fr.width() > 0 and fr.height() > 0:
-                    win_rect = (int(fr.left), int(fr.top), int(fr.width()), int(fr.height()))
-            except Exception:
-                pass
-
-            try:
-                raw_items, doc_rects = _scan_uia_com(auto, fg.Element, win_rect)
-            except Exception:
-                raw_items, doc_rects = _scan_uia_bfs(fg, win_rect, t0, budget_s)
-
-            has_document = bool(doc_rects)
-            items, content_count, chrome_count = _finalize_elements(raw_items, win_rect, doc_rects, max_elements)
+        hwnd = int(fg.NativeWindowHandle or 0)
+    except Exception:
+        hwnd = 0
+    win_rect = (0, 0, 1920, 1080)
+    try:
+        fr = fg.BoundingRectangle
+        if fr.width() > 0 and fr.height() > 0:
+            win_rect = (int(fr.left), int(fr.top), int(fr.width()), int(fr.height()))
     except Exception:
         pass
 
+    try:
+        raw_items, doc_rects = _scan_uia_com(auto, fg.Element, win_rect)
+    except Exception:
+        raw_items, doc_rects = _scan_uia_bfs(fg, win_rect, t0, budget_s)
+
+    has_document = bool(doc_rects)
+    items, content_count, chrome_count = _finalize_elements(raw_items, win_rect, doc_rects, max_elements)
     return OSStateSnapshot(
         seq=seq,
         ts_mono_ns=time.perf_counter_ns(),
@@ -1433,6 +1969,229 @@ def scan_foreground_uia(
         content_count=content_count,
         chrome_count=chrome_count,
     )
+
+
+def scan_foreground_uia(
+    skip_pids: set[int] | None = None,
+    max_elements: int = 45,
+    time_budget_ms: float = 220.0,
+    seq: int = 0,
+) -> OSStateSnapshot:
+    """Fast UIAutomation scan on the persistent COM STA worker thread."""
+    t0 = time.perf_counter()
+    if sys.platform != "win32":
+        return OSStateSnapshot(seq=seq, ts_mono_ns=time.perf_counter_ns())
+
+    skip = skip_pids or set()
+    budget_s = time_budget_ms / 1000.0
+    try:
+        return _get_uia_perception_worker().call(
+            _scan_foreground_on_sta,
+            skip,
+            max_elements,
+            budget_s,
+            t0,
+            seq,
+            timeout_s=max(0.6, budget_s + 0.45),
+        )
+    except Exception:
+        return OSStateSnapshot(
+            seq=seq,
+            ts_mono_ns=time.perf_counter_ns(),
+            scan_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
+
+
+def _find_el_by_runtime_id(auto: Any, hwnd: int, runtime_id: tuple[int, ...]) -> Any | None:
+    if not hwnd or not runtime_id:
+        return None
+    uia = auto.uiautomation._AutomationClient.instance().IUIAutomation
+    prop = auto.PropertyId
+    root = uia.ElementFromHandle(int(hwnd))
+    if root is None:
+        return None
+    try:
+        # comtypes UIA requires VT_ARRAY|VT_I4; array.array('i', ...) marshals cleanly without raw pointers.
+        rt_arr = array.array("i", (int(x) for x in runtime_id))
+    except (OverflowError, TypeError, ValueError):
+        return None
+    cond = uia.CreatePropertyCondition(prop.RuntimeIdProperty, rt_arr)
+    el = root.FindFirst(_TREE_SCOPE_DESCENDANTS, cond)
+    if el is None:
+        return None
+    return auto.Control.CreateControlFromElement(el)
+
+
+def _uia_click_pattern_on_sta(
+    auto: Any,
+    runtime_id: tuple[int, ...],
+    hwnd: int,
+) -> tuple[bool, str, str]:
+    ctrl = _find_el_by_runtime_id(auto, hwnd, runtime_id)
+    if ctrl is None:
+        return False, "", "runtime_id_not_found"
+    try:
+        if not ctrl.IsEnabled or ctrl.IsOffscreen:
+            return False, "", "element_disabled_or_offscreen"
+    except Exception:
+        pass
+    name = ""
+    try:
+        name = str(ctrl.Name or "").strip()
+    except Exception:
+        name = ""
+
+    # Win32 convention: labels ending with '...' conventionally open blocking modal dialogs
+    # that would freeze a synchronous COM Invoke() call. Let SendInput click those safely.
+    if not name.endswith(("...", "…")):
+        try:
+            inv = ctrl.GetInvokePattern()
+            if inv is not None:
+                inv.Invoke()
+                return True, "uia_invoke", ""
+        except Exception:
+            pass
+    try:
+        sel = ctrl.GetSelectionItemPattern()
+        if sel is not None:
+            sel.Select()
+            return True, "uia_select", ""
+    except Exception:
+        pass
+    try:
+        tog = ctrl.GetTogglePattern()
+        if tog is not None:
+            tog.Toggle()
+            return True, "uia_toggle", ""
+    except Exception:
+        pass
+    return False, "", "no_supported_click_pattern"
+
+
+def try_uia_click_pattern(
+    runtime_id: tuple[int, ...],
+    hwnd: int,
+    timeout_s: float = 0.15,
+) -> tuple[bool, str, str]:
+    """Attempt pattern-first click (Invoke/SelectionItem/Toggle) on the decoupled UIA action STA thread."""
+    if sys.platform != "win32" or not runtime_id or not hwnd:
+        return False, "", "unavailable"
+    try:
+        return _get_uia_action_worker().call(
+            _uia_click_pattern_on_sta,
+            tuple(runtime_id),
+            int(hwnd),
+            timeout_s=timeout_s,
+        )
+    except Exception as exc:
+        return False, "", str(exc)
+
+
+_NON_NATIVE_FRAMEWORKS = frozenset({"chrome", "electron", "cef", "chromium", ""})
+
+
+def _uia_set_value_on_sta(
+    auto: Any,
+    text: str,
+    hwnd: int = 0,
+) -> tuple[bool, str, str]:
+    ctrl = auto.GetFocusedControl()
+    if ctrl is None:
+        return False, "", "no_focused_control"
+    try:
+        if hwnd and int(ctrl.NativeWindowHandle or 0) not in (0, int(hwnd)):
+            top_el = ctrl.GetTopLevelControl()
+            if top_el is not None and int(top_el.NativeWindowHandle or 0) != int(hwnd):
+                return False, "", "focused_hwnd_mismatch"
+    except Exception:
+        pass
+    try:
+        ct_name = str(ctrl.ControlTypeName or "")
+        if ct_name not in ("EditControl", "ComboBoxControl"):
+            return False, "", f"unsupported_control_type:{ct_name}"
+        fw = str(getattr(ctrl, "FrameworkId", "") or "").strip().lower()
+        if fw in _NON_NATIVE_FRAMEWORKS:
+            return False, "", f"framework_uses_input:{fw}"
+        vp = ctrl.GetValuePattern()
+        if vp is None or bool(getattr(vp, "IsReadOnly", False)):
+            return False, "", "value_pattern_readonly_or_missing"
+        vp.SetValue(text)
+        readback = str(vp.Value or "")
+        if readback == text:
+            return True, "uia_value", ""
+        return False, "", "value_readback_mismatch"
+    except Exception as exc:
+        return False, "", str(exc)
+
+
+def try_uia_set_value(
+    text: str,
+    hwnd: int = 0,
+    timeout_s: float = 0.25,
+) -> tuple[bool, str, str]:
+    """Attempt self-verifying ValuePattern.SetValue() on a focused native writable Edit/ComboBox."""
+    if sys.platform != "win32" or "\n" in (text or ""):
+        return False, "", "unsupported_multiline_or_platform"
+    try:
+        return _get_uia_action_worker().call(
+            _uia_set_value_on_sta,
+            text,
+            int(hwnd or 0),
+            timeout_s=timeout_s,
+        )
+    except Exception as exc:
+        return False, "", str(exc)
+
+
+def _read_focused_text_length_on_sta(
+    auto: Any,
+    skip: set[int],
+    max_chars: int,
+) -> tuple[int, str]:
+    ctrl = auto.GetFocusedControl()
+    if ctrl is None:
+        return -1, ""
+    try:
+        if int(getattr(ctrl, "ProcessId", 0) or 0) in skip:
+            return -1, ""
+    except Exception:
+        pass
+    ct_short = str(getattr(ctrl, "ControlTypeName", "") or "").replace("Control", "")
+    try:
+        vp = ctrl.GetValuePattern()
+        if vp is not None:
+            val = vp.Value
+            if val is not None:
+                return len(str(val)), ct_short
+    except Exception:
+        pass
+    try:
+        tp = ctrl.GetTextPattern()
+        if tp is not None and tp.DocumentRange is not None:
+            txt = tp.DocumentRange.GetText(max(1, int(max_chars)))
+            return len(str(txt or "")), ct_short
+    except Exception:
+        pass
+    return -1, ct_short
+
+
+def read_focused_text_length(
+    skip_pids: set[int] | None = None,
+    max_chars: int = 65536,
+    timeout_s: float = 0.12,
+) -> tuple[int, str]:
+    """Return (char_count, control_type) of the focused editable/document control, or (-1, '')."""
+    if sys.platform != "win32":
+        return -1, ""
+    try:
+        return _get_uia_perception_worker().call(
+            _read_focused_text_length_on_sta,
+            set(skip_pids or ()),
+            int(max_chars),
+            timeout_s=timeout_s,
+        )
+    except Exception:
+        return -1, ""
 
 
 def render_som_jpeg(
@@ -1497,11 +2256,46 @@ def render_som_jpeg(
 class OSStateSlot:
     """Lock-free latest-wins slot holding the freshest UIAutomation snapshot (0.0ms read on voice clock)."""
 
-    def __init__(self) -> None:
+    def __init__(self, event_monitor: WinEventMonitor | None = None) -> None:
         self._lock = threading.Lock()
         self._current: OSStateSnapshot | None = None
         self._seq = 0
         self._inflight: asyncio.Task[OSStateSnapshot] | None = None
+        self._events = event_monitor
+
+    def has_event_monitor(self) -> bool:
+        return self._events is not None and self._events.active
+
+    def event_seq(self) -> int:
+        return self._events.seq() if self._events is not None else 0
+
+    def start_events(self, skip_pids: set[int] | None = None) -> bool:
+        if self._events is None:
+            self._events = WinEventMonitor(skip_pids=skip_pids)
+            _ACTIVE_EVENT_MONITORS.append(self._events)
+        elif skip_pids is not None:
+            self._events.set_skip_pids(skip_pids)
+        return self._events.start()
+
+    def stop_events(self) -> None:
+        if self._events is not None:
+            self._events.stop()
+            if self._events in _ACTIVE_EVENT_MONITORS:
+                _ACTIVE_EVENT_MONITORS.remove(self._events)
+
+    async def wait_for_change(
+        self,
+        since_seq: int,
+        timeout_s: float = 0.5,
+        skip_pids: set[int] | None = None,
+    ) -> tuple[int, str, int]:
+        """Await the next Win32 focus/title/window-create event (falls back cleanly when unhooked)."""
+        if self._events is not None and self._events.active:
+            if skip_pids is not None:
+                self._events.set_skip_pids(skip_pids)
+            return await self._events.async_wait_for_event(since_seq, timeout_s=timeout_s)
+        await asyncio.sleep(max(0.01, float(timeout_s)))
+        return since_seq, "", 0
 
     def get(self) -> OSStateSnapshot | None:
         with self._lock:

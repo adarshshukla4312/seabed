@@ -757,8 +757,20 @@ class TestVADAndSTTBias(unittest.TestCase):
             )
         )
         self.assertTrue(handled)
-        self.assertTrue(out.duplicate_blocked)
+        self.assertFalse(out.duplicate_blocked)
+        self.assertEqual(out.action_statuses, ["done"])
         self.assertIn("Already focused", task.scratchpad)
+        # Repeating self-FOCUS on the same window in the next step MUST trigger the duplicate guard.
+        out2 = _StepOutcome()
+        handled2, _ = asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="focus", text="Post | LinkedIn - Brave", raw="FOCUS Post | LinkedIn - Brave"),
+                snap, (0, 0, 1920, 1080), "copy post", task, guard, out2, dry_run=False,
+            )
+        )
+        self.assertTrue(handled2)
+        self.assertTrue(out2.duplicate_blocked)
+        self.assertEqual(out2.action_statuses, ["blocked"])
 
     def test_steer_active_task_preserves_gathered_context(self) -> None:
         planner = _make_planner()
@@ -1303,6 +1315,8 @@ class TestUpgrade1ContractsAndTelemetry(unittest.TestCase):
         self.assertTrue(0xDC00 <= units[1] <= 0xDFFF)
 
     def test_turn_gate_not_swallowed_by_resume_from_speech(self) -> None:
+        from pathlib import Path
+
         from pathlib import Path
 
         src = Path("src/seabed_app.py").read_text(encoding="utf-8")
@@ -1911,6 +1925,847 @@ class TestUpgrade1ContractsAndTelemetry(unittest.TestCase):
         self.assertTrue(ok2)
         self.assertFalse(esc2)
         self.assertIn("Updated clipboard (12 chars)", task2.scratchpad)
+
+    def test_tier2_merge_read_text_prioritizes_document_body_over_nav_chrome(self) -> None:
+        """Substantial DocumentControl prose appears ahead of browser header chrome without truncation starvation."""
+        from src.os_state import _merge_read_text_and_doc
+
+        nav_chunks = [(0, i * 10, f"NAV_LINK_{i}") for i in range(25)]
+        doc_lines = [
+            "The Integration Graph: Context Aware Intelligence",
+            "Every enterprise workflow relies on structured relationships across apps, documents, and decisions.",
+        ]
+        merged = _merge_read_text_and_doc(nav_chunks, doc_lines, max_chars=200)
+        self.assertTrue(merged.startswith("The Integration Graph:"))
+        self.assertIn("structured relationships", merged)
+        self.assertLessEqual(len(merged), 200)
+
+    def test_tier2_winevent_monitor_async_wait_and_smart_settle_early_wake(self) -> None:
+        """WinEventMonitor wakes OSStateSlot.wait_for_change and _smart_settle immediately on OS transitions."""
+        from unittest.mock import AsyncMock
+        from src.os_state import OSStateSlot, WinEventMonitor
+
+        mon = WinEventMonitor()
+        mon._active = True  # simulate active hook without installing Win32 hook in unit test
+        slot = OSStateSlot(event_monitor=mon)
+        planner = _make_planner()
+        planner.os_slot = slot
+
+        old_snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="Brave",
+            hwnd=100,
+            has_document=True,
+            content_count=6,
+            elements=[_el(i, f"Link {i}") for i in range(1, 7)],
+        )
+        new_snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="Untitled - Notepad",
+            hwnd=200,
+            has_document=True,
+            content_count=0,
+            elements=[],
+        )
+
+        async def _run():
+            async def _fire_soon():
+                await asyncio.sleep(0.03)
+                mon.record_event("foreground", 200)
+
+            slot.refresh = AsyncMock(return_value=new_snap)  # type: ignore[method-assign]
+            t0 = time.perf_counter()
+            asyncio.create_task(_fire_soon())
+            cur, _s_ms, _o_ms = await planner._smart_settle(
+                0.35, "Brave", launched_url=False, prev_hwnd=100, launched_app=True
+            )
+            elapsed = time.perf_counter() - t0
+            return cur, elapsed
+
+        cur, elapsed = asyncio.run(_run())
+        self.assertIsNotNone(cur)
+        self.assertEqual(cur.win_title, "Untitled - Notepad")
+        self.assertLess(elapsed, 0.20)  # woke on WinEvent instead of sleeping full 350ms
+
+    def test_tier2_uia_pattern_first_click_and_send_input_fallback(self) -> None:
+        """Win32Executor dispatches pattern-first clicks without SendInput or pill hide, and falls back cleanly."""
+        import ctypes
+        from unittest.mock import patch
+        from src.executor import Win32Executor
+        from src.os_state import UIElement
+
+        ex = Win32Executor()
+        el = UIElement(
+            idx=1,
+            control_type="Button",
+            name="Save",
+            value="",
+            rect=(10, 10, 80, 40),
+            cx=45,
+            cy=25,
+            is_chrome=False,
+            runtime_id=(42, 100, 7),
+        )
+        before_hits = {"n": 0}
+        after_hits = {"n": 0}
+        ex.set_next_target_element(el, hwnd=12345)
+        ex.set_pointer_guard(
+            lambda: before_hits.__setitem__("n", before_hits["n"] + 1) or True,
+            lambda: after_hits.__setitem__("n", after_hits["n"] + 1),
+        )
+        with (
+            patch("src.os_state.try_uia_click_pattern", return_value=(True, "uia_invoke", "")),
+            patch.object(ctypes.windll.user32, "SetCursorPos") as m_pos,
+            patch.object(ctypes.windll.user32, "mouse_event") as m_ev,
+        ):
+            res = asyncio.run(
+                ex.execute(ParsedAction(kind="click", element_id=1, x=45, y=25, raw="C #1"), (0, 0, 1000, 1000))
+            )
+        self.assertTrue(res.ok)
+        self.assertEqual(res.exec_via, "uia_invoke")
+        self.assertEqual(before_hits["n"], 0)
+        self.assertEqual(after_hits["n"], 0)
+        m_pos.assert_not_called()
+        m_ev.assert_not_called()
+
+        # Fallback path when pattern lookup fails -> calls pointer guard + SendInput
+        ex.set_next_target_element(el, hwnd=12345)
+        ex.set_pointer_guard(
+            lambda: before_hits.__setitem__("n", before_hits["n"] + 1) or True,
+            lambda: after_hits.__setitem__("n", after_hits["n"] + 1),
+        )
+        with (
+            patch("src.os_state.try_uia_click_pattern", return_value=(False, "", "unsupported")),
+            patch.object(ctypes.windll.user32, "SetCursorPos") as m_pos2,
+            patch.object(ctypes.windll.user32, "mouse_event") as m_ev2,
+        ):
+            res2 = asyncio.run(
+                ex.execute(ParsedAction(kind="click", element_id=1, x=45, y=25, raw="C #1"), (0, 0, 1000, 1000))
+            )
+        self.assertTrue(res2.ok)
+        self.assertEqual(res2.exec_via, "send_input")
+        self.assertEqual(before_hits["n"], 1)
+        self.assertEqual(after_hits["n"], 1)
+        m_pos2.assert_called_once()
+        self.assertEqual(m_ev2.call_count, 2)
+
+    def test_tier2_focused_text_length_delta_confirms_paste_and_warns_missed_focus(self) -> None:
+        """When window title stays unchanged, focused Value/TextPattern char count confirms paste or warns on no-op."""
+        from unittest.mock import patch
+
+        planner = _make_planner()
+        planner.executor = MagicMock(is_dry_run=False)
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="Document - Editor",
+            hwnd=400,
+            has_document=True,
+            content_count=0,
+            elements=[],
+        )
+        planner.os_slot.get = MagicMock(return_value=snap)
+
+        async def _same_settle(*_a, **_kw):
+            return snap, 5.0, 2.0
+
+        planner._smart_settle = _same_settle  # type: ignore[method-assign]
+
+        async def _done_stream(_sys, _usr, metrics, max_tokens=96):
+            metrics.http_status = 200
+            yield "DONE\n"
+
+        planner.agent.client.stream_text_fast = _done_stream
+        task = TaskState(goal="Paste note", step=1, initial_hwnd=400, prev_hwnd=400, prev_win_title="Document - Editor")
+        first_step = _StepOutcome(
+            actions_executed=1,
+            saw_next=True,
+            settle_s=0.2,
+            step_actions=["K ctrl+v"],
+            pre_focus_text_len=10,
+            pre_focus_hwnd=400,
+        )
+        with patch("src.os_state.read_focused_text_length", return_value=(130, "Document")):
+            asyncio.run(
+                planner._continue_task_loop(
+                    "Paste note", task, snap, time.perf_counter_ns(), time.perf_counter_ns(), 0.0, 0.0, first_step, False, 1
+                )
+            )
+        self.assertIn("10 -> 130 chars, +120", task.scratchpad)
+
+        task_noop = TaskState(goal="Paste note", step=1, initial_hwnd=400, prev_hwnd=400, prev_win_title="Document - Editor")
+        with patch("src.os_state.read_focused_text_length", return_value=(10, "Document")):
+            asyncio.run(
+                planner._continue_task_loop(
+                    "Paste note", task_noop, snap, time.perf_counter_ns(), time.perf_counter_ns(), 0.0, 0.0, first_step, False, 2
+                )
+            )
+        self.assertIn("did NOT change focused field length", task_noop.scratchpad)
+
+    def test_tier2_ewma_hedged_tail_race_takes_faster_prewarmed_secondary(self) -> None:
+        """Stalled primary past EWMA hedge threshold races pre-warmed secondary with zero duplicate execution."""
+        planner = _make_planner()
+        planner._hedge_delay_s = lambda _p, _m: 0.05  # type: ignore[method-assign]
+        planner._candidate_specs = lambda include_primary=True, require_vision=False: [  # type: ignore[method-assign]
+            ("groq", "primary-slow", "none"),
+            ("gemini", "secondary-fast", "none"),
+        ]
+        executed = {"n": 0}
+
+        async def _slow_stream(_sys, _usr, metrics, max_tokens=96):
+            await asyncio.sleep(0.5)
+            metrics.http_status = 200
+            yield "SAY slow\nDONE\n"
+
+        async def _fast_stream(_sys, _usr, metrics, max_tokens=96):
+            metrics.http_status = 200
+            metrics.ttft_ms = 20.0
+            yield "SAY fast\nDONE\n"
+
+        slow_client = MagicMock()
+        slow_client.provider_cfg = MagicMock(
+            provider="groq",
+            resolved_model=lambda: "primary-slow",
+            estimate_cost_usd=lambda *_a: 0.0,
+        )
+        slow_client.stream_text_fast = _slow_stream
+
+        fast_client = MagicMock()
+        fast_client.provider_cfg = MagicMock(
+            provider="gemini",
+            resolved_model=lambda: "secondary-fast",
+            estimate_cost_usd=lambda *_a: 0.0,
+        )
+        fast_client.stream_text_fast = _fast_stream
+
+        async def _get_cl(prov, model, _re="none"):
+            return slow_client if prov == "groq" else fast_client
+
+        planner._get_client = _get_cl  # type: ignore[method-assign]
+        planner._fallback_clients[("gemini", "secondary-fast")] = fast_client
+        orig_exec = planner._execute_one_action
+
+        async def _count_exec(*args, **kwargs):
+            executed["n"] += 1
+            return await orig_exec(*args, **kwargs)
+
+        planner._execute_one_action = _count_exec  # type: ignore[method-assign]
+        snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), win_title="Desk", hwnd=1)
+        task = TaskState(goal="Say hello", step=1)
+        out = asyncio.run(
+            planner._run_semantic_step("Say hello", snap, snap.win_rect, task, dry_run=True, cmd_id=1)
+        )
+        self.assertEqual(out.model, "secondary-fast")
+        self.assertIn("fast", " ".join(out.spoken_parts))
+        self.assertEqual(executed["n"], 2)  # SAY fast + DONE (zero duplicate from slow stream)
+
+    def test_tier2_parallel_moonshine_and_hedged_stt_source_contract(self) -> None:
+        """Live STT uses native Live interims + parallel Groq Turbo hedge (no forced Moonshine overhead)."""
+        from pathlib import Path
+
+        src = Path("src/seabed_app.py").read_text(encoding="utf-8")
+        self.assertIn("--no-local-preview", src)
+        self.assertIn("self._last_live_interim or last_partial", src)
+        self.assertIn("_LIVE_HEDGE_DELAY_S = 0.65", src)
+        self.assertIn("prefer_groq=True", src)
+        self.assertIn("prewarm_failover_clients", src)
+        self.assertIn("start_events(", src)
+
+    def test_tier2_smart_turn_log_mel_shape_and_single_sigmoid(self) -> None:
+        """Pure-NumPy Whisper log-mel outputs finite (1, 80, 800) float32 and never double-sigmoids [0,1] ONNX outputs."""
+        import numpy as np
+        from src.smart_turn import SmartTurnONNX, compute_whisper_log_mel
+
+        wav = np.zeros(24000, dtype=np.float32)
+        wav[8000:16000] = 0.05 * np.sin(2.0 * np.pi * 220.0 * np.arange(8000, dtype=np.float32) / 16000.0)
+        feats = compute_whisper_log_mel(wav)
+        self.assertEqual(feats.shape, (1, 80, 800))
+        self.assertEqual(feats.dtype, np.float32)
+        self.assertTrue(np.isfinite(feats).all())
+
+        # Fake ONNX session returning already-sigmoided probability 0.97 -> must stay 0.97, not sigmoid(0.97)=0.725!
+        st = SmartTurnONNX()
+        fake_sess = MagicMock()
+        fake_sess.run.return_value = [np.array([[0.97]], dtype=np.float32)]
+        st._sess = fake_sess
+        res = st.score(wav)
+        self.assertIsNotNone(res)
+        self.assertAlmostEqual(res.probability, 0.97, places=3)
+        self.assertTrue(res.complete)
+
+        # Fake ONNX session returning raw logit 2.5 -> applies sigmoid cleanly.
+        fake_sess.run.return_value = [np.array([[2.5]], dtype=np.float32)]
+        res2 = st.score(wav)
+        self.assertIsNotNone(res2)
+        self.assertAlmostEqual(res2.probability, 1.0 / (1.0 + np.exp(-2.5)), places=3)
+
+        from pathlib import Path
+
+        app_src = Path("src/seabed_app.py").read_text(encoding="utf-8")
+        self.assertIn("--no-smart-turn", app_src)
+        self.assertIn("SmartTurnONNX", app_src)
+
+    def test_tab_sibling_coherence_and_selected_marker_preserved_through_prompt(self) -> None:
+        """All visible TabItems survive both _rank_elements_for_prompt and format_for_prompt with [selected]."""
+        from src.os_state import UIElement
+
+        tabs = [
+            UIElement(idx=3, control_type="TabItem", name="Introducing Integration Graph", value="", rect=(0, 0, 120, 30), cx=60, cy=15, is_chrome=True, is_selected=True),
+            UIElement(idx=4, control_type="TabItem", name="Google Antigravity auth success", value="", rect=(120, 0, 240, 30), cx=180, cy=15, is_chrome=True),
+            UIElement(idx=5, control_type="TabItem", name="New Tab", value="", rect=(240, 0, 360, 30), cx=300, cy=15, is_chrome=True),
+        ]
+        noise_chrome = [
+            UIElement(idx=10 + i, control_type="Button", name=f"Ext {i}", value="", rect=(600 + i * 20, 0, 620 + i * 20, 30), cx=610 + i * 20, cy=15, is_chrome=True)
+            for i in range(10)
+        ]
+        content = [
+            UIElement(idx=1, control_type="Hyperlink", name="Click here", value="", rect=(100, 200, 200, 220), cx=150, cy=210, is_chrome=False),
+            UIElement(idx=2, control_type="Hyperlink", name="Blog", value="", rect=(220, 200, 300, 220), cx=260, cy=210, is_chrome=False),
+        ]
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="Introducing Integration Graph - Brave",
+            hwnd=777,
+            win_rect=(0, 0, 1000, 800),
+            elements=content + tabs + noise_chrome,
+            has_document=True,
+            content_count=2,
+            chrome_count=13,
+        )
+        # Even with tight max_elements=8, all 3 TabItems MUST survive ahead of Ext buttons, and Tab 1 shows [selected].
+        rendered = snap.format_for_prompt(installed_apps=[], max_elements=8)
+        self.assertIn("Introducing Integration Graph", rendered)
+        self.assertIn("[selected]", rendered)
+        self.assertIn("Google Antigravity auth success", rendered)
+        self.assertIn("New Tab", rendered)
+
+    def test_spec_eot_matches_safe_token_agreement(self) -> None:
+        """spec_eot_matches accepts minor article/casing drift on same tail word, rejects incomplete/changed tail."""
+        from src.seabed_app import spec_eot_matches
+
+        self.assertTrue(spec_eot_matches("switch to the first tab", "Switch to first tab."))
+        self.assertTrue(spec_eot_matches("close new tab", "Close new tab."))
+        self.assertFalse(spec_eot_matches("open notepad", "open notepad and write"))
+        self.assertFalse(spec_eot_matches("minimize", "minimize antigravity"))
+        self.assertFalse(spec_eot_matches("close tab", "open tab"))
+        self.assertFalse(spec_eot_matches("", "open notepad"))
+
+    def test_rank_elements_for_prompt_preserves_tabs_with_mocked_gate(self) -> None:
+        """Even if Kinglet only ranks non-tab links, _rank_elements_for_prompt always includes every TabItem."""
+        from types import SimpleNamespace
+        from src.os_state import UIElement
+        from src.seabed_app import SeabedController
+
+        ctrl = object.__new__(SeabedController)
+        fake_gate = MagicMock()
+        fake_gate.available = True
+        fake_gate.score.return_value = SimpleNamespace(
+            shortlist=[(SimpleNamespace(element_id=1), 0.9), (SimpleNamespace(element_id=2), 0.8)]
+        )
+        ctrl._kinglet_gate = fake_gate
+        elems = [
+            UIElement(idx=1, control_type="Hyperlink", name="A", value="", rect=(0, 100, 50, 120), cx=25, cy=110),
+            UIElement(idx=2, control_type="Hyperlink", name="B", value="", rect=(60, 100, 110, 120), cx=85, cy=110),
+            UIElement(idx=3, control_type="TabItem", name="Tab One", value="", rect=(0, 0, 100, 30), cx=50, cy=15, is_chrome=True, is_selected=True),
+            UIElement(idx=4, control_type="TabItem", name="Tab Two", value="", rect=(100, 0, 200, 30), cx=150, cy=15, is_chrome=True),
+            UIElement(idx=5, control_type="TabItem", name="Tab Three", value="", rect=(200, 0, 300, 30), cx=250, cy=15, is_chrome=True),
+        ] + [
+            UIElement(idx=10 + i, control_type="Button", name=f"Btn {i}", value="", rect=(0, 200 + i * 10, 50, 210 + i * 10), cx=25, cy=205 + i * 10, is_chrome=True)
+            for i in range(10)
+        ]
+        snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), win_title="Brave", hwnd=55, elements=elems)
+        ids = ctrl._rank_elements_for_prompt("switch to first tab", snap, top_k=12)
+        for tid in (3, 4, 5):
+            self.assertIn(tid, ids)
+        self.assertIn(1, ids)
+
+    def test_stt_hedge_distinguishes_timeout_vs_socket_drop_contract(self) -> None:
+        """Timeout and socket drops recover via parallel Groq-Turbo tail-hedged cloud STT before Moonshine."""
+        from pathlib import Path
+
+        src = Path("src/seabed_app.py").read_text(encoding="utf-8")
+        self.assertIn("_LIVE_HEDGE_DELAY_S = 0.65", src)
+        self.assertIn("_LIVE_HEDGE_TIMEOUT_S = 1.40", src)
+        self.assertIn("def _finish_live_stt_hedged(", src)
+        self.assertIn("whisper-large-v3-turbo", src)
+        self.assertIn("except asyncio.TimeoutError:", src)
+        self.assertIn("self._finalize_stt(full_audio, prefer_groq=True)", src)
+        self.assertIn("spec_eot_matches(spec_eot_text, candidate_tx)", src)
+        self.assertIn("[TURN/SPEC-MISS]", src)
+
+        os_src = Path("src/os_state.py").read_text(encoding="utf-8")
+        self.assertIn("SelectionItemIsSelectedProperty", os_src)
+        self.assertIn("_is_iconic_hwnd", os_src)
+        self.assertIn("timeout_s: float = 0.15", os_src)
+
+    def test_fused_silence_chunks_trusts_strong_acoustic_completion(self) -> None:
+        """Strong Smart Turn completion prevents macOS Kinglet false-holds from stretching VAD to 640 ms."""
+        from types import SimpleNamespace
+        from src.seabed_app import compute_fused_silence_chunks
+
+        k_hold = SimpleNamespace(not_yet_prob=0.96, is_safe_short_silence=lambda **_kw: False)
+        k_done = SimpleNamespace(not_yet_prob=0.04, is_safe_short_silence=lambda **_kw: True)
+        # Smart Turn confident finished (0.93) overrides Kinglet false hold -> baseline None (not 640 ms).
+        self.assertIsNone(compute_fused_silence_chunks(15, k_hold, 0.93))
+        # Smart Turn very confident (0.97) + Kinglet non-holding -> crisp 224 ms (7 chunks).
+        self.assertEqual(compute_fused_silence_chunks(15, k_done, 0.97), 7)
+        # Smart Turn clearly mid-clause (0.20) -> hold 672 ms (21 chunks).
+        self.assertEqual(compute_fused_silence_chunks(15, k_done, 0.20), 21)
+        # Smart Turn borderline (0.60) + Kinglet hold -> honor Kinglet hold 640 ms (20 chunks).
+        self.assertEqual(compute_fused_silence_chunks(15, k_hold, 0.60), 20)
+
+    def test_self_focus_is_done_noop_not_blocked_or_parse_error(self) -> None:
+        """FOCUS matching the active window is recorded as 'done' with zero stuck_count bump."""
+        planner = _make_planner()
+        planner.executor = MagicMock(is_dry_run=False)
+        snap = OSStateSnapshot(
+            ts_mono_ns=time.perf_counter_ns(),
+            win_title="Introducing Integration Graph - Brave",
+            hwnd=500,
+            win_rect=(0, 0, 1000, 800),
+            elements=[],
+        )
+        task = TaskState(goal="Switch to Brave", step=1)
+        out = _StepOutcome()
+        guard = _RepeatGuard()
+        ok, esc = asyncio.run(
+            planner._execute_one_action(
+                ParsedAction(kind="focus", text="Introducing Integration Graph - Brave", raw="FOCUS Introducing Integration Graph - Brave"),
+                snap,
+                snap.win_rect,
+                "Switch to Brave",
+                task,
+                guard,
+                out,
+                dry_run=False,
+            )
+        )
+        self.assertTrue(ok)
+        self.assertFalse(esc)
+        self.assertEqual(out.actions_executed, 1)
+        self.assertEqual(out.action_statuses, ["done"])
+        self.assertFalse(out.duplicate_blocked)
+        self.assertEqual(task.stuck_count, 0)
+
+    def test_finalize_stt_prefer_groq_recovers_before_gemini_rest_and_moonshine(self) -> None:
+        """prefer_groq=True uses Groq Whisper Turbo ahead of slower Gemini REST and offline Moonshine."""
+        import numpy as np
+        from unittest.mock import patch
+        from src.seabed_app import SeabedController
+
+        ctrl = object.__new__(SeabedController)
+        ctrl.stt_mode = "gemini-live"
+        ctrl.lang = "en-IN"
+        ctrl._last_stt_conf = {}
+        ctrl.os_slot = MagicMock(get=lambda: None)
+        ctrl.app_index = MagicMock(installed_names=lambda max_items=36: ["Notepad", "Brave"])
+        fake_groq = MagicMock(api_key="gsk_test", last_model_used="whisper-large-v3-turbo", last_confidence={})
+        fake_groq.transcribe.return_value = ("Switch to Brave browser.", 210.0)
+        fake_gemini = MagicMock(api_key="AIza_test", last_model_used="gemini-transcribe-1", last_confidence={})
+        fake_gemini.transcribe.return_value = ("Switch to Brave.", 3400.0)
+        ctrl._groq_stt = fake_groq
+        ctrl._gemini_stt = fake_gemini
+        ctrl._whisper_fb = None
+        ctrl._moon_preview = None
+        ctrl._preview_worker = None
+        audio = np.zeros(16000, dtype=np.float32)
+
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_test", "GEMINI_API_KEY": "AIza_test"}):
+            tx, ms, eng = asyncio.run(ctrl._finalize_stt(audio, prefer_groq=True))
+        self.assertEqual(tx, "Switch to Brave browser.")
+        self.assertEqual(eng, "groq:whisper-large-v3-turbo")
+        self.assertEqual(ms, 210.0)
+        fake_gemini.transcribe.assert_not_called()
+
+        # When Groq raises, falls back cleanly to Gemini REST before Moonshine.
+        fake_groq.transcribe.side_effect = RuntimeError("groq down")
+        with patch.dict("os.environ", {"GROQ_API_KEY": "gsk_test", "GEMINI_API_KEY": "AIza_test"}):
+            tx2, _ms2, eng2 = asyncio.run(ctrl._finalize_stt(audio, prefer_groq=True))
+        self.assertEqual(tx2, "Switch to Brave.")
+        self.assertEqual(eng2, "gemini:gemini-transcribe-1")
+
+    def test_phase3_direct_dispatch_dual_consensus_and_adversarial_rejection(self) -> None:
+        """DirectDispatchPolicy approves clean quit/app intents and blocks negations, window ops, and disagreements."""
+        from pathlib import Path
+        from src.direct_dispatch import DirectDispatchPolicy
+        from src.kinglet_gate import KingletGateONNX
+
+        if not Path(".cache/models/kinglet_gate/direct_dispatch_head.npz").exists():
+            self.skipTest("direct_dispatch_head.npz not built")
+        kg = KingletGateONNX()
+        self.assertTrue(kg.load())
+        dd = DirectDispatchPolicy()
+        self.assertTrue(dd.load())
+
+        apps = ["Notepad", "Brave", "Chrome", "Calculator", "Antigravity"]
+        wins = [(100, "Introducing Integration Graph - Brave", "brave.exe")]
+        cands = KingletGateONNX.build_candidates([], apps, win_title="Brave", open_windows=wins, include_system=True)
+
+        for tx, exp_kind in [
+            ("Close Seabed.", "quit"),
+            ("Okay, close Seabed.", "quit"),
+            ("Open Calculator.", "app"),
+            ("Switch to Brave browser.", "app"),
+        ]:
+            gr = kg.score(tx, cands, cache_key="dd_test", top_k=5)
+            dec = dd.decide(tx, kg, gr)
+            self.assertIsNotNone(dec, f"Expected direct dispatch for {tx!r} (gate={gr.top_choice}:{gr.best_candidate_prob:.3f})")
+            self.assertEqual(dec.action_kind, exp_kind)
+
+        for neg_tx in [
+            "Never close Seabed.",
+            "Don't close Seabed.",
+            "Please don't close Seabed.",
+            "Minimize Brave browser.",
+            "Minimize Antigravity.",
+            "Close Antigravity.",
+            "Restart Antigravity.",
+            "Open Calculator and multiply.",
+            "Close this tab, ask me before closing.",
+            "Why did Seabed close?",
+            "Seabed.",
+        ]:
+            gr = kg.score(neg_tx, cands, cache_key="dd_test", top_k=5)
+            self.assertIsNone(dd.decide(neg_tx, kg, gr), f"Adversarial utterance must defer: {neg_tx!r}")
+
+        # Pending question and target disagreement must always defer.
+        gr_q = kg.score("Close Seabed.", cands, cache_key="dd_test", top_k=5)
+        self.assertIsNone(dd.decide("Close Seabed.", kg, gr_q, has_pending_question=True))
+        gr_wrong = kg.score("Open Brave browser.", cands, cache_key="dd_test", top_k=5)
+        self.assertIsNone(dd.decide("Close Seabed.", kg, gr_wrong))
+
+    def test_phase3_direct_dispatch_missing_model_graceful(self) -> None:
+        """Missing head artifact disables local fast-path cleanly without crashing."""
+        from src.direct_dispatch import DirectDispatchPolicy
+
+        dd = DirectDispatchPolicy(model_path=".cache/nonexistent_direct_dispatch.npz")
+        self.assertFalse(dd.load())
+        self.assertFalse(dd.available)
+        self.assertIsNone(dd.decide("Close Seabed.", None, None))
+
+    def test_phase3_seabed_app_direct_dispatch_wiring(self) -> None:
+        """SeabedController wires DirectDispatchPolicy cleanly with opt-out flag and audio recording."""
+        from pathlib import Path
+
+        src = Path("src/seabed_app.py").read_text(encoding="utf-8")
+        self.assertIn("--no-direct-dispatch", src)
+        self.assertIn("DirectDispatchPolicy", src)
+        self.assertIn("local_direct_dispatch", src)
+        self.assertIn("kinglet_direct", src)
+
+    def test_phase3_execute_local_direct_dispatch_logs_valid_phase_trace(self) -> None:
+        """_execute_local_direct_dispatch executes quit/stop/app and logs valid PhaseTrace rows ($0 LLM)."""
+        import asyncio
+        import json
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest.mock import MagicMock, patch
+        import src.seabed_app as sa
+        from src.direct_dispatch import DirectDispatchDecision
+        from src.session_logger import SessionPhaseLogger, TurnDecisionTrace
+        from src.session_review import format_review
+
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = SessionPhaseLogger(log_dir=tmp)
+            ctrl = object.__new__(sa.SeabedController)
+            ctrl.logger = logger
+            ctrl.args = MagicMock(dry_run=False)
+            ctrl.hud = MagicMock()
+            ctrl.hud.get_own_pids.return_value = set()
+            ctrl.speaker = MagicMock()
+            ctrl.planner = MagicMock()
+            ctrl.os_slot = MagicMock()
+            ctrl.os_slot.get.return_value = MagicMock(win_title="Desktop")
+            ctrl._vad = MagicMock()
+            ctrl.app_index = MagicMock()
+            ctrl.app_index.launch.return_value = (True, "Calculator", "")
+            ctrl.request_shutdown = MagicMock()
+            ctrl._ready_badge = MagicMock(return_value="READY")
+
+            now_ns = time.perf_counter_ns()
+            with (
+                patch("src.os_state.list_open_windows_with_exe", return_value=[]),
+                patch("src.os_state.focus_window_by_title", return_value=(False, "", "not found")),
+            ):
+                ok_app = asyncio.run(
+                    ctrl._execute_local_direct_dispatch(
+                        DirectDispatchDecision("app", "Calculator", "open_or_focus_app", 0.91, "app:Calculator", 0.94, 1.2),
+                        "Open Calculator.",
+                        1,
+                        stt_ms=280.0,
+                        stt_engine="gemini-live:test",
+                        t_last_speech_ns=now_ns - 500_000_000,
+                        t_vad_end_ns=now_ns - 280_000_000,
+                        speech_dur_ms=900.0,
+                        vad_endpoint_ms=224.0,
+                        utt_mean_sb_rms=0.03,
+                        stt_confidence={"no_speech_prob": 0.02, "avg_logprob": -0.25},
+                        gate_ms=1.8,
+                    )
+                )
+                ok_stop = asyncio.run(
+                    ctrl._execute_local_direct_dispatch(
+                        DirectDispatchDecision("stop", "", "stop_task", 0.89, "sys:stop", 0.95, 1.0),
+                        "Stop.",
+                        2,
+                        stt_ms=220.0,
+                        stt_engine="gemini-live:test",
+                        t_last_speech_ns=now_ns - 400_000_000,
+                        t_vad_end_ns=now_ns - 200_000_000,
+                        speech_dur_ms=600.0,
+                        vad_endpoint_ms=224.0,
+                        utt_mean_sb_rms=0.02,
+                        stt_confidence={},
+                        gate_ms=1.5,
+                    )
+                )
+                ok_quit = asyncio.run(
+                    ctrl._execute_local_direct_dispatch(
+                        DirectDispatchDecision("quit", "", "quit_seabed", 0.96, "sys:quit", 0.99, 1.1),
+                        "Close Seabed.",
+                        3,
+                        stt_ms=240.0,
+                        stt_engine="gemini-live:test",
+                        t_last_speech_ns=now_ns - 450_000_000,
+                        t_vad_end_ns=now_ns - 210_000_000,
+                        speech_dur_ms=700.0,
+                        vad_endpoint_ms=224.0,
+                        utt_mean_sb_rms=0.025,
+                        stt_confidence={},
+                        gate_ms=1.6,
+                    )
+                )
+
+            self.assertTrue(ok_app)
+            self.assertTrue(ok_stop)
+            self.assertTrue(ok_quit)
+            ctrl.request_shutdown.assert_called_once()
+            ctrl.hud.close.assert_called_once()
+
+            rows = [json.loads(ln) for ln in Path(logger.log_path).read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(rows), 3)
+            self.assertEqual([r["outcome"] for r in rows], ["ok", "stopped", "quit"])
+            self.assertEqual(rows[0]["planner_mode"], "local_direct_dispatch")
+            self.assertEqual(rows[0]["cost_usd"], 0.0)
+            self.assertGreater(rows[0]["e2e_post_vad_ms"], 0.0)
+            self.assertAlmostEqual(rows[0]["stt_avg_logprob"], -0.25, places=3)
+            logger.record_turn_decision(
+                TurnDecisionTrace(
+                    cmd_id=1,
+                    kind="eot",
+                    model="kinglet_direct",
+                    input_text="Open Calculator.",
+                    choice="complete",
+                    confidence=0.91,
+                    latency_ms=3.0,
+                    disposition="local_direct_dispatch",
+                    gate_top="app:Calculator",
+                    gate_not_yet=0.01,
+                    gate_ms=1.8,
+                )
+            )
+            report = format_review(Path(tmp), logger.session_id)
+            self.assertIn("local_direct_dispatch", report)
+            self.assertIn("local/kinglet_direct", report)
+
+    def test_silero_hybrid_vad_honors_speaker_proximity_and_tts_gate(self) -> None:
+        """Silero mode honors calibrated speaker floor and self_speaking gate, rejecting distant room chatter."""
+        import numpy as np
+        from src.audio_bargein import EnergyVADGate
+
+        vad = EnergyVADGate(threshold=0.004, min_speech_ms=250.0, min_voiced_chunks=6, use_silero=False)
+        vad._noise_floor = 0.0003
+        vad._speech_rms_ema = 0.045  # calibrated near-field user voice
+
+        # Distant room speech triggers Silero (sil_max=1.0, sil_voiced=14) but sits far below calibrated EMA.
+        vad.last_utterance_dur_ms = 768.0
+        vad.last_utterance_voiced_chunks = 14
+        vad.last_utterance_metrics = {
+            "noise_floor": 0.0003,
+            "start_thresh": 0.0126,
+            "speech_rms_ema": 0.045,
+            "mean_sb_rms": 0.0138,
+            "max_sb_rms": 0.0258,
+            "median_sb_ratio": 0.72,
+            "median_sb_flat": 0.04,
+            "silero_max_prob": 1.0,
+            "silero_voiced_chunks": 14,
+        }
+        self.assertFalse(vad.is_last_utterance_valid())
+
+        # Near-field user speech at calibrated EMA passes cleanly.
+        vad.last_utterance_metrics["mean_sb_rms"] = 0.0370
+        vad.last_utterance_metrics["max_sb_rms"] = 0.1270
+        self.assertTrue(vad.is_last_utterance_valid())
+
+        # Chunk-level Silero onset must honor self_speaking (bargein_thresh) and not trigger on quiet room voices.
+        fake_sil = MagicMock()
+        fake_sil.score.return_value = 0.99
+        vad._silero = fake_sil
+        # 1 kHz tone at RMS ~0.006 (below calibrated start_thresh=0.0126)
+        t = np.arange(512, dtype=np.float32) / 16000.0
+        quiet_tone = (0.0085 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32)
+        for _ in range(6):
+            in_sp, _rms, edge = vad.process_chunk(quiet_tone, busy=False, self_speaking=False)
+            self.assertFalse(in_sp)
+            self.assertEqual(edge, "")
+
+    def test_groq_whisper_acoustic_confidence_gate_rejects_quiet_hallucinations(self) -> None:
+        """Purely acoustic logprob + RMS gate rejects quiet Whisper hallucinations while keeping real commands."""
+        import numpy as np
+
+        stt = GroqWhisperSTT(api_key="test", language="en")
+        stt.prompt = "Seabed desktop voice assistant."
+        fake_client = MagicMock()
+        stt._client = fake_client
+
+        # Quiet room murmur hallucination (clip_rms ~0.007, avg_logprob=-0.84) -> dropped cleanly to ""
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "text": "Thank you.",
+            "segments": [{"no_speech_prob": 0.08, "avg_logprob": -0.84}],
+        }
+        fake_client.post.return_value = fake_resp
+        quiet_audio = np.full(16000, 0.007, dtype=np.float32)
+        tx, _ms = stt.transcribe(quiet_audio)
+        self.assertEqual(tx, "")
+
+        # Real near-field user command (clip_rms ~0.055, avg_logprob=-0.53) -> preserved
+        fake_resp.json.return_value = {
+            "text": "Open calculator.",
+            "segments": [{"no_speech_prob": 0.08, "avg_logprob": -0.53}],
+        }
+        loud_audio = np.full(16000, 0.055, dtype=np.float32)
+        tx2, _ms2 = stt.transcribe(loud_audio)
+        self.assertEqual(tx2, "Open calculator.")
+
+    def test_direct_dispatch_aggregates_split_app_and_win_softmax_mass(self) -> None:
+        """Equivalent app:<X> + win:<X> softmax split (e.g. 0.622 + 0.378) aggregates for DirectDispatchPolicy."""
+        from pathlib import Path
+        from src.direct_dispatch import DirectDispatchPolicy
+        from src.kinglet_gate import GateCandidate, GateResult, KingletGateONNX
+
+        if not Path(".cache/models/kinglet_gate/direct_dispatch_head.npz").exists():
+            self.skipTest("direct_dispatch_head.npz not built")
+        kg = KingletGateONNX()
+        self.assertTrue(kg.load())
+        dd = DirectDispatchPolicy()
+        self.assertTrue(dd.load())
+
+        # Reproduce exact 141749 #6 split where Brave was already open with tab title:
+        # app:Brave=0.622 (<0.65 alone) + win:brave=0.378 -> aggregated 1.000 >= 0.65!
+        c_app = GateCandidate("app:Brave", "app", "Brave")
+        c_win = GateCandidate("win:brave", "window", "brave", detail="Google Antigravity auth success - Brave")
+        gr = GateResult(
+            top_choice="app:Brave",
+            top_prob=0.622,
+            not_yet_prob=0.0001,
+            handoff_prob=0.0,
+            none_prob=0.0,
+            best_candidate_id="app:Brave",
+            best_candidate_prob=0.622,
+            shortlist=[(c_app, 0.622), (c_win, 0.378)],
+            latency_ms=2.0,
+        )
+        dec = dd.decide("Switch to Brave browser.", kg, gr)
+        self.assertIsNotNone(dec)
+        assert dec is not None
+        self.assertEqual(dec.action_kind, "app")
+        self.assertEqual(dec.target, "Brave")
+        self.assertGreaterEqual(dec.gate_prob, 0.99)
+
+    def test_parallel_stt_tail_hedge_races_stalled_live_ws_and_skips_groq_when_fast(self) -> None:
+        """Fast Live STT spends 0 Groq calls; stalled Live WS races Groq Turbo in parallel after hedge delay."""
+        import asyncio
+        import numpy as np
+        from unittest.mock import AsyncMock, patch
+        import src.seabed_app as sa
+
+        ctrl = object.__new__(sa.SeabedController)
+        ctrl._last_stt_conf = {}
+        audio = np.zeros(8000, dtype=np.float32)
+
+        # Case 1: Fast Gemini Live (< hedge delay) -> Groq fallback never called!
+        live_fast = MagicMock()
+        live_fast.last_model_used = "gemini-transcribe-live-1"
+        live_fast.finish_utterance = AsyncMock(return_value=("Open Calculator.", 180.0))
+        ctrl._live_stt = live_fast
+        ctrl._finalize_stt = AsyncMock(return_value=("Groq", 200.0, "groq:whisper-large-v3-turbo"))
+        tx1, _ms1, eng1 = asyncio.run(ctrl._finish_live_stt_hedged(1, audio, moon_draft="open calc"))
+        self.assertEqual(tx1, "Open Calculator.")
+        self.assertEqual(eng1, "gemini-live:gemini-transcribe-live-1")
+        ctrl._finalize_stt.assert_not_called()
+
+        # Case 2: Stalled Gemini Live (> hedge delay) -> Groq Turbo launched in parallel and wins!
+        async def _slow_live(_tid: int, timeout_s: float = 1.4):
+            await asyncio.sleep(1.0)
+            return ("Late Live", 1000.0)
+
+        async def _fast_groq(_aud: Any, prefer_groq: bool = False):
+            await asyncio.sleep(0.03)
+            return ("Switch to Brave.", 30.0, "groq:whisper-large-v3-turbo")
+
+        live_slow = MagicMock()
+        live_slow.last_model_used = "gemini-transcribe-live-1"
+        live_slow.finish_utterance = _slow_live
+        live_slow._close_session_only = AsyncMock()
+        ctrl._live_stt = live_slow
+        ctrl._finalize_stt = _fast_groq  # type: ignore[method-assign]
+        with patch.object(sa, "_LIVE_HEDGE_DELAY_S", 0.05), patch.object(sa, "_LIVE_HEDGE_TIMEOUT_S", 0.8):
+            tx2, _ms2, eng2 = asyncio.run(ctrl._finish_live_stt_hedged(2, audio, moon_draft="switch brave"))
+        self.assertEqual(tx2, "Switch to Brave.")
+        self.assertEqual(eng2, "groq:whisper-large-v3-turbo")
+
+    def test_dsl_say_glued_done_and_compound_launch_auto_continues(self) -> None:
+        """SAY strips glued trailing DONE, and bare L <app> on a compound goal continues to step 2."""
+        import asyncio
+        from src.dsl import LineParser
+        from src.general_planner import GeneralPlanner, _StepOutcome
+        from src.os_state import OSStateSnapshot
+        from src.llm_client import StreamMetrics
+
+        lp = LineParser()
+        acts = lp.feed("SAY You're welcome! DONE\n")
+        self.assertEqual([(a.kind, a.text) for a in acts], [("say", "You're welcome!"), ("done", "")])
+
+        # Verify execute_command auto-continues bare `L Calculator` on compound instruction
+        planner = object.__new__(GeneralPlanner)
+        snap = OSStateSnapshot(ts_mono_ns=time.perf_counter_ns(), win_title="Desk", hwnd=1)
+        planner.os_slot = MagicMock()
+        planner.os_slot.get.return_value = snap
+        planner.agent = MagicMock()
+        planner.agent.state.latest_frame.get.return_value = None
+        planner.skip_pids = set()
+        planner._pending_gate_hint = ""
+        planner._build_prompt = MagicMock(return_value="prompt")
+        planner._init_task_for_command = MagicMock(return_value=MagicMock(step=0, initial_hwnd=0, prev_hwnd=0, prev_win_title=""))
+
+        step1_out = _StepOutcome(
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            metrics=StreamMetrics(raw_text="L Calculator"),
+            actions_executed=1,
+            step_actions=["L Calculator"],
+            saw_done=False,
+            saw_next=False,
+        )
+        continued = {"called": False}
+
+        async def _fake_step1(*_a, **_kw):
+            return step1_out
+
+        async def _fake_continue(**kw):
+            continued["called"] = True
+            continued["saw_next"] = kw["first_step"].saw_next
+            return MagicMock(mode="semantic", outcome="ok")
+
+        planner._run_semantic_step = _fake_step1  # type: ignore[method-assign]
+        planner._continue_task_loop = _fake_continue  # type: ignore[method-assign]
+
+        asyncio.run(planner.execute_command("Open calculator and multiply 12 by 8.", 1, dry_run=True))
+        self.assertTrue(continued["called"])
+        self.assertTrue(continued["saw_next"])
 
 
 if __name__ == "__main__":
