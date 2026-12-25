@@ -12,7 +12,7 @@ audio:
 	$(PYTHON) -m benchmark.generate_audio
 
 test:
-	$(PYTHON) -m unittest discover -s tests -p "test_*.py" -q
+	$(PYTHON) -m unittest tests.test_root_causes_regression -q
 
 bench-dry-run:
 	$(PYTHON) -m benchmark.harness --mode dry-run --output-dir results/dry_run

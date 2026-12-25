@@ -83,9 +83,9 @@ A consistent, varied suite of real-world desktop scenarios for testing **Seabed*
 ---
 
 ## Automated Offline Regression Suite
-Run the full 96-test offline regression and UI verification suite locally:
+Run the 86-test core engineering and safety suite locally (~4 s, zero API keys):
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -q
+.\.venv\Scripts\python.exe -m unittest tests.test_root_causes_regression -q
 ```
 
 ## Session-over-Session Scorecard

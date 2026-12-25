@@ -1,12 +1,12 @@
 """Seabed — Real-Time Voice & Visual HUD Desktop Agent for Windows.
 
-Unified dual-channel semantic OS architecture (zero regexes, zero hardcoded app/hotkey/site tables):
+Decoupled four-loop desktop architecture:
   - Continuous background FrameSlot (512x512 JPEG) + OSStateSlot (dual persistent COM STA Windows UIA)
   - VAD-onset speculative OSStateSlot refresh while the user is still speaking (0.0ms voice-clock obs)
   - Near-field Silero ONNX VAD + Gemini Live streaming STT with 0.65 s parallel Groq Whisper Turbo tail hedge
     and local faster-whisper offline fallback
   - Local Smart Turn v3.2 prosody + Kinglet INT8 ONNX turn gate + 6.6 KB $0 local direct-dispatch safety head
-  - ONE unified model-driven streaming planner (`GeneralPlanner`): streams compact DSL over semantic
+  - Unified model-driven streaming planner (`GeneralPlanner`): streams compact DSL over semantic
     UI elements (`C #<id>`, `T`, `K`, `S`, `L`, `W`, `DONE`) with automatic `LOOK` vision escalation
 
 Usage:
@@ -2234,7 +2234,13 @@ class SeabedController:
                 pass
             await self.planner.close()
             await self.agent.close()
-            print("\n" + self.logger.format_summary(), flush=True)
+            self.print_exit_summary_once()
+
+    def print_exit_summary_once(self) -> None:
+        if getattr(self, "_summary_printed", False):
+            return
+        self._summary_printed = True
+        print("\n" + self.logger.format_summary(), flush=True)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -2289,8 +2295,13 @@ def main() -> None:
     )
     ctrl = SeabedController(args, hud)
     ctrl_holder.append(ctrl)
-    ctrl.start_thread()
-    hud.run()
+    worker = ctrl.start_thread()
+    try:
+        hud.run()
+    finally:
+        ctrl.request_shutdown()
+        worker.join(timeout=3.5)
+        ctrl.print_exit_summary_once()
 
 
 if __name__ == "__main__":

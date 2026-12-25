@@ -386,38 +386,35 @@ class SessionPhaseLogger:
         cancelled_traces = [t for t in self.traces if t.outcome == "cancelled"]
         control_traces = [t for t in self.traces if t.outcome in ("stopped", "quit", "awaiting_user")]
         error_traces = [t for t in self.traces if t.outcome not in ("ok", "ignored", "cancelled", "stopped", "quit", "awaiting_user")]
+        local_dd_traces = [t for t in self.traces if t.planner_mode == "local_direct_dispatch"]
+        timed_traces = [t for t in self.traces if t.outcome == "ok" or t.planner_mode == "local_direct_dispatch"]
         ok_n = len(ok_traces)
-        e2e_vals = [t.e2e_from_speech_end_ms for t in ok_traces]
-        pv_vals = [t.e2e_post_vad_ms for t in ok_traces]
-        within = sum(1 for t in ok_traces if t.within_budget)
-        spec_attempts = [t for t in ok_traces if t.planner_mode in ("semantic_spec_hit", "semantic_spec_miss")]
-        spec_hits = sum(1 for t in spec_attempts if t.planner_mode == "semantic_spec_hit")
+        timed_n = len(timed_traces)
+        e2e_vals = [t.e2e_from_speech_end_ms for t in timed_traces if t.e2e_from_speech_end_ms > 0]
+        pv_vals = [t.e2e_post_vad_ms for t in timed_traces if t.e2e_post_vad_ms > 0]
+        stt_vals = [t.stt_ms for t in timed_traces if t.stt_ms > 0]
+        llm_vals = [t.llm_ttft_ms for t in ok_traces if t.llm_ttft_ms > 0]
+        exec_vals = [t.exec_ms for t in timed_traces if t.exec_ms > 0]
+        vad_vals = [t.vad_endpoint_ms for t in timed_traces if t.vad_endpoint_ms > 0]
+        td_vals = [float(t.latency_ms) for t in self.turn_traces if float(t.latency_ms or 0.0) > 0]
+        sub_1s_pv = sum(1 for v in pv_vals if v <= 1000.0)
+        sub_1s_sp = sum(1 for v in e2e_vals if v <= 1000.0)
         total_cost = sum(t.cost_usd for t in self.traces)
         bn_counts = Counter(t.bottleneck_phase for t in ok_traces if t.bottleneck_phase)
         top_bn = f"{bn_counts.most_common(1)[0][0]} ({bn_counts.most_common(1)[0][1]}/{ok_n})" if bn_counts else "n/a"
-
-        def _mean(attr: str) -> float:
-            return round(sum(getattr(t, attr) for t in ok_traces) / max(1, ok_n), 1)
-
-        spec_line = (
-            f"  Speculative hits : {spec_hits}/{len(spec_attempts)} ({100.0 * spec_hits / max(1, len(spec_attempts)):.0f}%)"
-            if spec_attempts
-            else "  Speculative hits : 0/0 (n/a)"
-        )
+        gate_part = f" gate={_pct(td_vals, 50):.1f}" if td_vals else ""
         return "\n".join([
-            "=== Seabed Session Latency Summary ===",
-            f"  Commands         : {n} total, {ok_n} ok, {len(ignored_traces)} ignored, {len(cancelled_traces)} cancelled, {len(control_traces)} ctrl, {len(error_traces)} err",
-            f"  E2E speech-end   : p50={_pct(e2e_vals, 50):.0f}ms | p95={_pct(e2e_vals, 95):.0f}ms | "
-            f"min={min(e2e_vals, default=0.0):.0f}ms | max={max(e2e_vals, default=0.0):.0f}ms",
+            f"=== Seabed Run Summary ({self.session_id}) ===",
+            f"  Commands         : {n} total | {ok_n} ok | {len(local_dd_traces)} local $0 | {len(cancelled_traces)} barge-in | {len(control_traces)} ctrl | {len(ignored_traces)} ignored | {len(error_traces)} err",
             f"  E2E post-VAD     : p50={_pct(pv_vals, 50):.0f}ms | p95={_pct(pv_vals, 95):.0f}ms | "
             f"min={min(pv_vals, default=0.0):.0f}ms | max={max(pv_vals, default=0.0):.0f}ms",
-            f"  Within <=800ms   : {within}/{ok_n} ({100.0 * within / max(1, ok_n):.0f}%)",
-            spec_line,
-            f"  Mean phases (ms) : vad={_mean('vad_endpoint_ms'):.0f} stt={_mean('stt_ms'):.0f} "
-            f"obs={_mean('obs_wait_ms'):.0f} llm_ttft={_mean('llm_ttft_ms'):.0f} "
-            f"llm_after_stt={_mean('llm_after_stt_ms'):.0f} spec_saved={_mean('speculative_saved_ms'):.0f} "
-            f"exec={_mean('exec_ms'):.0f}",
+            f"  E2E speech-end   : p50={_pct(e2e_vals, 50):.0f}ms | p95={_pct(e2e_vals, 95):.0f}ms | "
+            f"min={min(e2e_vals, default=0.0):.0f}ms | max={max(e2e_vals, default=0.0):.0f}ms",
+            f"  Sub-1s turns     : post-VAD {sub_1s_pv}/{len(pv_vals)} ({100.0 * sub_1s_pv / max(1, len(pv_vals)):.0f}%) | "
+            f"speech-end {sub_1s_sp}/{len(e2e_vals)} ({100.0 * sub_1s_sp / max(1, len(e2e_vals)):.0f}%)",
+            f"  Phase p50 (ms)   : vad={_pct(vad_vals, 50):.0f} stt={_pct(stt_vals, 50):.0f}{gate_part} "
+            f"llm_ttft={_pct(llm_vals, 50):.0f} exec={_pct(exec_vals, 50):.0f}",
             f"  Top bottleneck   : {top_bn}",
             f"  Est. total cost  : ${total_cost:.6f}",
-            f"  JSONL log        : {self.log_path}",
+            f"  Full trace cmd   : python -m src.session_review {self.session_id}",
         ])

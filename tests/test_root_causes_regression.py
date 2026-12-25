@@ -2767,6 +2767,65 @@ class TestUpgrade1ContractsAndTelemetry(unittest.TestCase):
         self.assertTrue(continued["called"])
         self.assertTrue(continued["saw_next"])
 
+    def test_exit_summary_prints_once_with_local_dispatch_and_phase_medians(self) -> None:
+        """Session exit summary shows quick-glance timings, local $0 dispatches, cost, and prints once."""
+        import io
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from src.seabed_app import SeabedController
+        from src.session_logger import PhaseTrace, SessionPhaseLogger, TurnDecisionTrace
+
+        with TemporaryDirectory() as tmp:
+            logger = SessionPhaseLogger(log_dir=tmp, session_id="test_exit_01")
+            logger.record(
+                PhaseTrace(
+                    cmd_id=1,
+                    transcript="Open calculator.",
+                    planner_mode="local_direct_dispatch",
+                    outcome="ok",
+                    vad_endpoint_ms=224.0,
+                    stt_ms=210.0,
+                    exec_ms=12.0,
+                    e2e_post_vad_ms=262.0,
+                    e2e_from_speech_end_ms=521.0,
+                    cost_usd=0.0,
+                )
+            )
+            logger.record(
+                PhaseTrace(
+                    cmd_id=2,
+                    transcript="Minimize Brave.",
+                    planner_mode="semantic",
+                    outcome="ok",
+                    vad_endpoint_ms=480.0,
+                    stt_ms=220.0,
+                    llm_ttft_ms=390.0,
+                    exec_ms=32.0,
+                    e2e_post_vad_ms=940.0,
+                    e2e_from_speech_end_ms=1466.0,
+                    cost_usd=0.00025,
+                )
+            )
+            logger.record_turn_decision(
+                TurnDecisionTrace(cmd_id=1, kind="eot", choice="complete", latency_ms=4.5)
+            )
+
+            ctrl = SeabedController.__new__(SeabedController)
+            ctrl.logger = logger
+            ctrl._summary_printed = False
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                ctrl.print_exit_summary_once()
+                ctrl.print_exit_summary_once()  # idempotent second call must not duplicate
+            out = buf.getvalue()
+            self.assertEqual(out.count("Seabed Run Summary (test_exit_01)"), 1)
+            self.assertIn("1 local $0", out)
+            self.assertIn("E2E post-VAD", out)
+            self.assertIn("gate=4.5", out)
+            self.assertIn("python -m src.session_review test_exit_01", out)
+
 
 if __name__ == "__main__":
     unittest.main()

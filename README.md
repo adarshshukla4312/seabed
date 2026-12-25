@@ -2,7 +2,7 @@
 
 Seabed is a real-time, voice-steerable computer-use agent for Windows. Instead of blocking on a sequential `capture -> send -> wait -> execute` cycle, it runs **four decoupled concurrent loops** (`observe`, `listen`, `infer`, `execute`) backed by latest-wins memory slots, Win32 event hooks, local ONNX acoustic and semantic turn gates, a `$0` local direct-dispatch fast-path, and pre-action safety checks.
 
-Built for the Scogo AI Internship Challenge to measure how much latency can be eliminated **without changing the underlying model**.
+Seabed targets sub-second desktop automation by cutting pipeline overhead across capture, speech endpointing, streaming, and execution while holding the underlying model constant.
 
 ![Seabed Four Decoupled Concurrent Loops](docs/assets/architecture_4loop.png)
 
@@ -54,12 +54,12 @@ Optional extras depending on what you want to run:
 .\.venv\Scripts\python.exe -m playwright install chromium
 ```
 
-### 2. Zero-API-key verification (runs offline)
+### 2. Zero-API-key verification (runs offline in ~4 s)
 
-Verify all 96 unit, regression, and UI verification tests with zero API keys:
+Run the 86-test core engineering and safety suite with zero API keys and no browser install required. It exercises `FrameSlot` backpressure, stale modal ROI rejection, `ui_epoch` barge-in cancellation, multiline DSL parsing, near-field Silero VAD filtering, Smart Turn + Kinglet fusion, local direct-dispatch safety checks (`0` false positives), exit telemetry summaries, and parallel hedged STT failover:
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -q
+.\.venv\Scripts\python.exe -m unittest tests.test_root_causes_regression -q
 ```
 
 ### 3. Live voice desktop agent setup (Windows 11)
@@ -100,7 +100,7 @@ Launch the live Windows voice agent:
 .\.venv\Scripts\python.exe -m src.seabed_app --stt gemini-live --turn-gate auto
 ```
 
-After exiting (say *"Close Seabed"* or click `×`), inspect per-phase timings, step traces, turn decisions, and failure attribution from the local session log:
+When a run ends (say *"Close Seabed"*, click `×`, or press `Ctrl+C`), Seabed automatically prints a quick-glance summary of commands, `$0` local dispatches, `p50`/`p95` latencies, phase breakdown, and estimated API cost straight to the terminal. For full step-by-step traces, turn decisions, and failure attribution from any saved session:
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.session_review
